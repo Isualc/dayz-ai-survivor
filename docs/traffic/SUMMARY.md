@@ -1,20 +1,20 @@
 # Traffic-Gesamtstatistik
 
-Zeitraum: **2026-08-02 bis 2026-11-20** (80 erfasste Tage)
+Zeitraum: **2026-08-02 bis 2026-11-21** (81 erfasste Tage)
 
 | Kennzahl | Gesamt |
 |---|---:|
-| Seitenaufrufe | 466 |
-| Eindeutige Besucher (Summe pro Tag) | 252 |
-| Clones | 1488 |
-| Eindeutige Cloner (Summe pro Tag) | 1111 |
-| Release-Downloads | 46 |
+| Seitenaufrufe | 486 |
+| Eindeutige Besucher (Summe pro Tag) | 256 |
+| Clones | 1504 |
+| Eindeutige Cloner (Summe pro Tag) | 1121 |
+| Release-Downloads | 47 |
 
 ## Release-Downloads im Detail
 
 | Release | Datei | Downloads |
 |---|---|---:|
-| v1.4.0 | dayz-ai-survivor-Setup.zip | 13 |
+| v1.4.0 | dayz-ai-survivor-Setup.zip | 14 |
 | v1.3.0 | dayz-ai-survivor-Setup.zip | 19 |
 | v1.2.0 | dayz-ai-survivor-Setup.zip | 5 |
 | v1.1.0 | dayz-ai-survivor-Setup.zip | 9 |
