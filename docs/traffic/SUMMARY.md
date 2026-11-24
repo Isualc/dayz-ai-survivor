@@ -1,13 +1,13 @@
 # Traffic-Gesamtstatistik
 
-Zeitraum: **2026-08-02 bis 2026-11-21** (81 erfasste Tage)
+Zeitraum: **2026-08-02 bis 2026-11-22** (82 erfasste Tage)
 
 | Kennzahl | Gesamt |
 |---|---:|
-| Seitenaufrufe | 486 |
-| Eindeutige Besucher (Summe pro Tag) | 256 |
-| Clones | 1504 |
-| Eindeutige Cloner (Summe pro Tag) | 1121 |
+| Seitenaufrufe | 494 |
+| Eindeutige Besucher (Summe pro Tag) | 260 |
+| Clones | 1509 |
+| Eindeutige Cloner (Summe pro Tag) | 1125 |
 | Release-Downloads | 47 |
 
 ## Release-Downloads im Detail
