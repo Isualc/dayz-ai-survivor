@@ -31,6 +31,23 @@ modded class MissionServer
 		GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).CallLater(IsuBridge.TickNpcCommand, 500, true);
 	}
 
+	override void OnMissionFinish()
+	{
+		// Let Expansion and the mission finish while the economy is available.
+		// On DayZ 1.30, delaying Hive teardown until ~DayZGame can crash
+		// when unloading an existing Nasdara world. Keep other maps unchanged.
+		string worldName;
+		if (GetGame() && GetGame().IsDedicatedServer())
+			worldName = GetGame().GetWorldName();
+		worldName.ToLower();
+		super.OnMissionFinish();
+		if (worldName == "nasdara" && GetHive())
+		{
+			DestroyHive();
+			Print("[IsuSurvivor] Nasdara Hive released at mission finish");
+		}
+	}
+
 	override void OnEvent(EventType eventTypeId, Param params)
 	{
 		super.OnEvent(eventTypeId, params);
