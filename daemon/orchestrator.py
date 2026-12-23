@@ -301,6 +301,11 @@ def snapshot(aid: str, state, hostile: bool, threat_dist: float) -> dict:
     snap = {
         "id": aid,
         "online": True,
+        "map_id": (state.get("world") or {}).get("map_id"),
+        "uptime": state.get("uptime"),
+        "br_mode": bool(hostile or npc.get("br_mode")),
+        "following": bool(npc.get("following")),
+        "unconscious": bool(npc.get("unconscious")),
         "name": npc.get("name") or aid.capitalize(),
         "spawned": spawned,
         "alive": alive,
@@ -921,7 +926,7 @@ def main() -> int:
             ticks += 1
             cur = {}
             for aid in ids:
-                state = bridges[aid].read_state()
+                state = bridges[aid].recent_state(max_age=10)
                 snap = snapshot(aid, state, args.hostile, args.threat_dist)
                 # Absicht nur für aktive Agenten anhängen - sie macht den Funk
                 # erst koordinationsfähig (sieht, wer was VORHAT, nicht nur wo).

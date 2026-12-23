@@ -1,12 +1,18 @@
-> Deutsche Fassung. English version: README.md
+# ISU Survivor für DayZ
 
-# dayz-ai-survivor
+Spiele mit bis zu zehn KI-Überlebenden auf Chernarus, Livonia, Sakhal oder Nasdara. Du entscheidest, wer dich begleitet und wer Vorräte sucht. Jeder Überlebende hat sein eigenes Gedächtnis, eine Rolle, Ausrüstung und eine Stimme.
 
-Ein autonomer DayZ-Survivor, gesteuert von Claude Code. Die Architektur hat drei Schichten: Reflexe macht die Expansion-AI auf dem Server (EnforceScript), Taktik macht ein lokaler Daemon, Strategie und Chat macht Claude über MCP. Aus Phase 1 (reine Motorik) ist inzwischen ein vollständiges **Mehr-Agenten-System** geworden: bis zu **zehn** LLM-gesteuerte NPCs gleichzeitig (Claude, GPT, Gemini, Grok oder lokales Gemma pro Slot), je mit eigenem Gedächtnis, Rolle, Loadout und Stimme, dazu hörbare Sprache (Discord + 3D im Spiel), schwebende Namensschilder, drei Spielmodi (Koop / Battle Royale / Freies Überleben), Missionen, ein Spectator-Webserver mit Liga-Wertung, komplette Survival-Folgeketten (Jagen, Fischen, Kochen, Kleidungs-Logik, Nachladen), ein In-Game-Setup-Menü und Direktbefehle per Tastatur/Befehlsrad. Die Phasen-Historie unten dokumentiert den Weg dahin; die jüngsten Features stehen unter „v0.8" am Ende.
+**[Setup-ZIP herunterladen](https://github.com/Isualc/dayz-ai-survivor/releases/latest/download/dayz-ai-survivor-Setup.zip)** · [Menüvideo](https://github.com/Isualc/dayz-ai-survivor/releases/download/v1.5.0/ISU-Survivor-v1.5.0.mp4) · [English](README.md)
 
-![ISU-Survivor-Keyart — ein Trupp Claude-gesteuerter Survivor im Feld, mit der Tagline „DayZ NPCs with a real AI brain"](docs/images/cover.jpg)
+![Das Gruppenmenü mit drei Überlebenden auf Nasdara](docs/images/arena_team.jpg)
 
-*Bis zu vier KI-gesteuerte Survivor pro Server — jeder mit eigenem Gedächtnis, Modell und Stimme.*
+## Neu in v1.5.0
+
+- Unterwegs essen und trinken die NPCs zwischen Etappen und teilen überschüssige Vorräte mit Verbündeten in der Nähe. Restmengen, Wasser und Energie bleiben nach dem Neustart erhalten.
+- **Einfg** zeigt aktive NPCs und die Zahl der API-Nutzer. Im Befehlsrad wählst du mit der Maus oder den Tasten 1–6. Das HUD zeigt bis zu zehn Gruppenmitglieder.
+- Zur Auswahl stehen jetzt Sonnet und Opus 5.6, DeepSeek API, GPT-6.1 Terra im OpenAI-Router und Gemini Helium in Antigravity. [Details zu Versorgung und Modellzugang](docs/survival_2026-12-13.md)
+
+Entpacke das Setup-ZIP, führe `INSTALL.bat` aus und starte `start_game.bat`. Tritt unter LAN dem lokalen Server bei und öffne mit **Einfg** das Menü. Beginne mit einem NPC im Koop-Modus. Cloud-Modelle nutzen dein Kontingent oder kosten pro Anfrage. Lokales Gemma teilt sich den Grafikspeicher mit DayZ.
 
 **▶ Im Steam Workshop:** [ISU Survivor — AI Companions](https://steamcommunity.com/sharedfiles/filedetails/?id=3751378445) (Core) · [ISU Survivor — Voice & Menu](https://steamcommunity.com/sharedfiles/filedetails/?id=3751379952) — die In-Game-Hälfte des Projekts. Du brauchst zusätzlich den Daemon (dieses Repo) und DayZ-Expansion-AI.
 

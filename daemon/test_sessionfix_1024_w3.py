@@ -452,7 +452,7 @@ class MainLoopSmokeTest(unittest.TestCase):
                     self.aid = aid
                     self.dir = d
 
-                def read_state(self):
+                def recent_state(self, max_age):
                     return states[self.aid]
 
             ticks = {"n": 0}

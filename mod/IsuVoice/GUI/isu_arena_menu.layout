@@ -17,104 +17,181 @@ FrameWidgetClass IsuArenaRoot {
    hexactsize 1
    vexactsize 1
    ignorepointer 0
-   color 0.067 0.094 0.082 0.99
+   color 0.047 0.075 0.086 0.985
+   mode blend
+  }
+  ImageWidgetClass HeaderBand {
+   position 0 0
+   size 1760 96
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
+   ignorepointer 1
+   color 0.082 0.129 0.145 1
    mode blend
   }
   ImageWidgetClass TopRule {
-   position 32 20
-   size 44 3
+   position 0 0
+   size 1760 3
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.714 0.835 0.604 1
+   color 0.380 0.894 0.765 1
+   mode blend
+  }
+  ImageWidgetClass Signal0 {
+   position 32 43
+   size 5 12
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
+   ignorepointer 1
+   color 0.380 0.894 0.765 1
+   mode blend
+  }
+  ImageWidgetClass Signal1 {
+   position 40 35
+   size 5 28
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
+   ignorepointer 1
+   color 0.380 0.894 0.765 1
+   mode blend
+  }
+  ImageWidgetClass Signal2 {
+   position 48 25
+   size 5 48
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
+   ignorepointer 1
+   color 0.380 0.894 0.765 1
+   mode blend
+  }
+  ImageWidgetClass Signal3 {
+   position 56 38
+   size 5 23
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
+   ignorepointer 1
+   color 0.380 0.894 0.765 1
+   mode blend
+  }
+  ImageWidgetClass Signal4 {
+   position 64 31
+   size 5 36
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
+   ignorepointer 1
+   color 0.380 0.894 0.765 1
+   mode blend
+  }
+  ImageWidgetClass Signal5 {
+   position 72 41
+   size 5 16
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
+   ignorepointer 1
+   color 0.380 0.894 0.765 1
    mode blend
   }
   TextWidgetClass Title {
-   position 32 31
-   size 600 34
+   position 98 16
+   size 620 38
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 28
+   userID 32
    text "ISU / SURVIVOR"
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 28
+   "exact text size" 32
    "text valign" center
-   color 0.922 0.937 0.894 1
+   color 0.925 0.965 0.961 1
   }
   TextWidgetClass Subtitle {
-   position 32 71
-   size 1080 20
+   position 100 54
+   size 696 24
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 14
-   text "Your survivors. Their models. One fight to stay alive."
+   userID 17
+   text "Arena setup"
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 14
+   "exact text size" 17
    "text valign" center
-   color 0.612 0.682 0.627 1
+   color 0.671 0.765 0.784 1
   }
   ImageWidgetClass StatusPill {
-   position 1304 31
-   size 364 36
+   position 830 26
+   size 838 44
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.125 0.165 0.145 1
+   color 0.047 0.075 0.086 0.985
    mode blend
   }
   ImageWidgetClass StatusDot {
-   position 1318 45
-   size 8 8
+   position 848 43
+   size 10 10
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.714 0.835 0.604 1
+   color 0.380 0.894 0.765 1
    mode blend
   }
   TextWidgetClass StatusText {
-   position 1338 31
-   size 314 36
+   position 874 26
+   size 780 44
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 14
+   userID 17
    text "Ready"
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 14
+   "exact text size" 17
    "text valign" center
-   color 0.922 0.937 0.894 1
+   color 0.925 0.965 0.961 1
   }
   ImageWidgetClass BtnCloseBg {
-   position 1688 29
-   size 40 40
+   position 1684 26
+   size 44 44
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.125 0.165 0.145 1
+   color 0.145 0.205 0.224 1
    mode blend
   }
   ButtonWidgetClass BtnClose {
-   position 1688 29
-   size 40 40
+   position 1684 26
+   size 44 44
    hexactpos 1
    vexactpos 1
    hexactsize 1
@@ -122,83 +199,83 @@ FrameWidgetClass IsuArenaRoot {
    style Empty
    text "X"
    font "gui/fonts/sdf_MetronBook24"
-   color 0.922 0.937 0.894 1
+   color 0.925 0.965 0.961 1
    "text halign" center
    "text valign" center
   }
   ImageWidgetClass HeaderRule {
-   position 32 102
-   size 1696 1
+   position 0 96
+   size 1760 1
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.235 0.290 0.255 1
+   color 0.204 0.302 0.314 1
    mode blend
   }
   TextWidgetClass GrpRoster {
-   position 32 117
-   size 254 28
+   position 32 113
+   size 250 32
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
+   ignorepointer 1
+   userID 20
+   text "01   SURVIVORS"
+   font "gui/fonts/sdf_MetronBook24"
+   "exact text" 1
+   "exact text size" 20
+   "text valign" center
+   color 0.380 0.894 0.765 1
+  }
+  TextWidgetClass RosterNote {
+   position 292 114
+   size 1040 30
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
    userID 16
-   text "01 / YOUR SURVIVORS"
+   text "Switching AI off keeps the current settings."
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
    "exact text size" 16
    "text valign" center
-   color 0.714 0.835 0.604 1
-  }
-  TextWidgetClass RosterNote {
-   position 300 120
-   size 1120 24
-   hexactpos 1
-   vexactpos 1
-   hexactsize 1
-   vexactsize 1
-   ignorepointer 1
-   userID 14
-   text "Every field belongs to its survivor. Scroll to see the rest of your group."
-   font "gui/fonts/sdf_MetronBook24"
-   "exact text" 1
-   "exact text size" 14
-   "text valign" center
-   color 0.612 0.682 0.627 1
+   color 0.671 0.765 0.784 1
   }
   TextWidgetClass RowCountText {
-   position 1450 117
-   size 96 28
+   position 1360 113
+   size 150 32
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 14
+   userID 17
    text "1 / 10"
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 14
+   "exact text size" 17
    "text valign" center
-   color 0.612 0.682 0.627 1
+   color 0.925 0.965 0.961 1
   }
   ImageWidgetClass BtnAddNpcBg {
-   position 1560 113
-   size 168 36
+   position 1516 109
+   size 212 40
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.125 0.165 0.145 1
+   color 0.082 0.263 0.247 1
    mode blend
   }
   ButtonWidgetClass BtnAddNpc {
-   position 1560 113
-   size 168 36
+   position 1516 109
+   size 212 40
    hexactpos 1
    vexactpos 1
    hexactsize 1
@@ -206,7 +283,7 @@ FrameWidgetClass IsuArenaRoot {
    style Empty
    text "+ ADD SURVIVOR"
    font "gui/fonts/sdf_MetronBook24"
-   color 0.922 0.937 0.894 1
+   color 0.380 0.894 0.765 1
    "text halign" center
    "text valign" center
   }
@@ -234,6 +311,135 @@ FrameWidgetClass IsuArenaRoot {
     }
    }
   }
+  FrameWidgetClass SoloGuide {
+   position 32 274
+   size 1696 132
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
+   ignorepointer 1
+   {
+    ImageWidgetClass SoloTop {
+     position 0 0
+     size 1696 1
+     hexactpos 1
+     vexactpos 1
+     hexactsize 1
+     vexactsize 1
+     ignorepointer 1
+     color 0.204 0.302 0.314 1
+     mode blend
+    }
+    ImageWidgetClass SoloDivider {
+     position 846 24
+     size 1 84
+     hexactpos 1
+     vexactpos 1
+     hexactsize 1
+     vexactsize 1
+     ignorepointer 1
+     color 0.204 0.302 0.314 1
+     mode blend
+    }
+    TextWidgetClass SoloAccessLabel {
+     position 12 22
+     size 810 22
+     hexactpos 1
+     vexactpos 1
+     hexactsize 1
+     vexactsize 1
+     ignorepointer 1
+     userID 15
+     text "MODEL ACCESS"
+     font "gui/fonts/sdf_MetronBook24"
+     "exact text" 1
+     "exact text size" 15
+     "text valign" center
+     color 0.671 0.765 0.784 1
+    }
+    TextWidgetClass SoloAccess {
+     position 12 47
+     size 810 34
+     hexactpos 1
+     vexactpos 1
+     hexactsize 1
+     vexactsize 1
+     ignorepointer 1
+     userID 21
+     text ""
+     font "gui/fonts/sdf_MetronBook24"
+     "exact text" 1
+     "exact text size" 21
+     "text valign" center
+     color 0.925 0.965 0.961 1
+    }
+    TextWidgetClass SoloAccessNote {
+     position 12 84
+     size 810 24
+     hexactpos 1
+     vexactpos 1
+     hexactsize 1
+     vexactsize 1
+     ignorepointer 1
+     userID 16
+     text ""
+     font "gui/fonts/sdf_MetronBook24"
+     "exact text" 1
+     "exact text size" 16
+     "text valign" center
+     color 0.671 0.765 0.784 1
+    }
+    TextWidgetClass SoloRoutineLabel {
+     position 868 22
+     size 806 22
+     hexactpos 1
+     vexactpos 1
+     hexactsize 1
+     vexactsize 1
+     ignorepointer 1
+     userID 15
+     text "LOCAL SURVIVAL"
+     font "gui/fonts/sdf_MetronBook24"
+     "exact text" 1
+     "exact text size" 15
+     "text valign" center
+     color 0.671 0.765 0.784 1
+    }
+    TextWidgetClass SoloRoutine {
+     position 868 47
+     size 806 34
+     hexactpos 1
+     vexactpos 1
+     hexactsize 1
+     vexactsize 1
+     ignorepointer 1
+     userID 21
+     text ""
+     font "gui/fonts/sdf_MetronBook24"
+     "exact text" 1
+     "exact text size" 21
+     "text valign" center
+     color 0.925 0.965 0.961 1
+    }
+    TextWidgetClass SoloRoutineNote {
+     position 868 84
+     size 806 24
+     hexactpos 1
+     vexactpos 1
+     hexactsize 1
+     vexactsize 1
+     ignorepointer 1
+     userID 16
+     text ""
+     font "gui/fonts/sdf_MetronBook24"
+     "exact text" 1
+     "exact text size" 16
+     "text valign" center
+     color 0.671 0.765 0.784 1
+    }
+   }
+  }
   ImageWidgetClass SettingsRule {
    position 32 446
    size 1696 1
@@ -242,102 +448,102 @@ FrameWidgetClass IsuArenaRoot {
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.235 0.290 0.255 1
+   color 0.204 0.302 0.314 1
    mode blend
   }
   TextWidgetClass GrpRound {
-   position 32 458
-   size 412 24
+   position 32 451
+   size 412 34
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 14
-   text "02 / SESSION"
+   userID 18
+   text "02   SESSION"
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 14
+   "exact text size" 18
    "text valign" center
-   color 0.714 0.835 0.604 1
+   color 0.380 0.894 0.765 1
   }
   TextWidgetClass GrpBehavior {
-   position 460 458
-   size 412 24
+   position 460 451
+   size 412 34
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 14
-   text "03 / BEHAVIOUR"
+   userID 18
+   text "03   BEHAVIOUR"
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 14
+   "exact text size" 18
    "text valign" center
-   color 0.714 0.835 0.604 1
+   color 0.380 0.894 0.765 1
   }
   TextWidgetClass GrpControls {
-   position 888 458
-   size 412 24
+   position 888 451
+   size 412 34
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 14
-   text "04 / CONTROLS"
+   userID 18
+   text "04   CONTROLS"
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 14
+   "exact text size" 18
    "text valign" center
-   color 0.714 0.835 0.604 1
+   color 0.380 0.894 0.765 1
   }
   TextWidgetClass GrpAudio {
-   position 1316 458
-   size 412 24
+   position 1316 451
+   size 412 34
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 14
-   text "05 / AUDIO & DISPLAY"
+   userID 18
+   text "05   AUDIO & DISPLAY"
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 14
+   "exact text size" 18
    "text valign" center
-   color 0.714 0.835 0.604 1
+   color 0.380 0.894 0.765 1
   }
   TextWidgetClass LblMode {
-   position 32 494
-   size 412 18
+   position 32 489
+   size 412 21
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 13
+   userID 16
    text "Game mode"
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 13
+   "exact text size" 16
    "text valign" center
-   color 0.612 0.682 0.627 1
+   color 0.671 0.765 0.784 1
   }
   ImageWidgetClass BtnModeBg {
-   position 32 514
+   position 32 511
    size 412 36
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.125 0.165 0.145 1
+   color 0.145 0.205 0.224 1
    mode blend
   }
   ButtonWidgetClass BtnMode {
-   position 32 514
+   position 32 511
    size 412 36
    hexactpos 1
    vexactpos 1
@@ -346,39 +552,39 @@ FrameWidgetClass IsuArenaRoot {
    style Empty
    text "Cooperative"
    font "gui/fonts/sdf_MetronBook24"
-   color 0.922 0.937 0.894 1
+   color 0.925 0.965 0.961 1
    "text halign" center
    "text valign" center
   }
   TextWidgetClass LblSpawn {
-   position 32 554
-   size 412 18
+   position 32 551
+   size 412 21
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 13
+   userID 16
    text "Starting position"
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 13
+   "exact text size" 16
    "text valign" center
-   color 0.612 0.682 0.627 1
+   color 0.671 0.765 0.784 1
   }
   ImageWidgetClass BtnSpawnBg {
-   position 32 574
+   position 32 573
    size 412 36
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.125 0.165 0.145 1
+   color 0.145 0.205 0.224 1
    mode blend
   }
   ButtonWidgetClass BtnSpawn {
-   position 32 574
+   position 32 573
    size 412 36
    hexactpos 1
    vexactpos 1
@@ -387,39 +593,39 @@ FrameWidgetClass IsuArenaRoot {
    style Empty
    text "Separate"
    font "gui/fonts/sdf_MetronBook24"
-   color 0.922 0.937 0.894 1
+   color 0.925 0.965 0.961 1
    "text halign" center
    "text valign" center
   }
   TextWidgetClass LblCamp {
-   position 32 614
-   size 412 18
+   position 32 613
+   size 412 21
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 13
-   text "Camp / click to use your position"
+   userID 16
+   text "Set camp at your position"
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 13
+   "exact text size" 16
    "text valign" center
-   color 0.612 0.682 0.627 1
+   color 0.671 0.765 0.784 1
   }
   ImageWidgetClass BtnCampBg {
-   position 32 634
+   position 32 635
    size 412 36
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.125 0.165 0.145 1
+   color 0.145 0.205 0.224 1
    mode blend
   }
   ButtonWidgetClass BtnCamp {
-   position 32 634
+   position 32 635
    size 412 36
    hexactpos 1
    vexactpos 1
@@ -428,39 +634,39 @@ FrameWidgetClass IsuArenaRoot {
    style Empty
    text "4234 / 8512"
    font "gui/fonts/sdf_MetronBook24"
-   color 0.922 0.937 0.894 1
+   color 0.925 0.965 0.961 1
    "text halign" center
    "text valign" center
   }
   TextWidgetClass LblMission {
-   position 32 674
-   size 412 18
+   position 32 675
+   size 412 21
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 13
+   userID 16
    text "Mission"
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 13
+   "exact text size" 16
    "text valign" center
-   color 0.612 0.682 0.627 1
+   color 0.671 0.765 0.784 1
   }
   ImageWidgetClass MissionHeadBg {
-   position 32 694
+   position 32 697
    size 412 36
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.125 0.165 0.145 1
+   color 0.145 0.205 0.224 1
    mode blend
   }
   ButtonWidgetClass MissionHead {
-   position 32 694
+   position 32 697
    size 412 36
    hexactpos 1
    vexactpos 1
@@ -469,39 +675,39 @@ FrameWidgetClass IsuArenaRoot {
    style Empty
    text "No mission"
    font "gui/fonts/sdf_MetronBook24"
-   color 0.922 0.937 0.894 1
+   color 0.925 0.965 0.961 1
    "text halign" center
    "text valign" center
   }
   TextWidgetClass LblIdle {
-   position 460 494
-   size 412 18
+   position 460 489
+   size 412 21
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 13
-   text "Time between model decisions"
+   userID 16
+   text "Routine check interval"
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 13
+   "exact text size" 16
    "text valign" center
-   color 0.612 0.682 0.627 1
+   color 0.671 0.765 0.784 1
   }
   ImageWidgetClass IdleHeadBg {
-   position 460 514
+   position 460 511
    size 412 36
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.125 0.165 0.145 1
+   color 0.145 0.205 0.224 1
    mode blend
   }
   ButtonWidgetClass IdleHead {
-   position 460 514
+   position 460 511
    size 412 36
    hexactpos 1
    vexactpos 1
@@ -510,39 +716,39 @@ FrameWidgetClass IsuArenaRoot {
    style Empty
    text "120 s"
    font "gui/fonts/sdf_MetronBook24"
-   color 0.922 0.937 0.894 1
+   color 0.925 0.965 0.961 1
    "text halign" center
    "text valign" center
   }
   TextWidgetClass LblTurns {
-   position 460 554
-   size 412 18
+   position 460 551
+   size 412 21
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 13
-   text "Decisions per round"
+   userID 16
+   text "Decision limit per turn"
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 13
+   "exact text size" 16
    "text valign" center
-   color 0.612 0.682 0.627 1
+   color 0.671 0.765 0.784 1
   }
   ImageWidgetClass TurnsHeadBg {
-   position 460 574
+   position 460 573
    size 412 36
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.125 0.165 0.145 1
+   color 0.145 0.205 0.224 1
    mode blend
   }
   ButtonWidgetClass TurnsHead {
-   position 460 574
+   position 460 573
    size 412 36
    hexactpos 1
    vexactpos 1
@@ -551,39 +757,39 @@ FrameWidgetClass IsuArenaRoot {
    style Empty
    text "10 decisions"
    font "gui/fonts/sdf_MetronBook24"
-   color 0.922 0.937 0.894 1
+   color 0.925 0.965 0.961 1
    "text halign" center
    "text valign" center
   }
   TextWidgetClass LblPatrol {
-   position 460 614
-   size 412 18
+   position 460 613
+   size 412 21
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 13
-   text "Ambient patrols / applies after server restart"
+   userID 16
+   text "Patrols after server restart"
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 13
+   "exact text size" 16
    "text valign" center
-   color 0.612 0.682 0.627 1
+   color 0.671 0.765 0.784 1
   }
   ImageWidgetClass BtnPatrolBg {
-   position 460 634
+   position 460 635
    size 412 36
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.125 0.165 0.145 1
+   color 0.145 0.205 0.224 1
    mode blend
   }
   ButtonWidgetClass BtnPatrol {
-   position 460 634
+   position 460 635
    size 412 36
    hexactpos 1
    vexactpos 1
@@ -592,39 +798,39 @@ FrameWidgetClass IsuArenaRoot {
    style Empty
    text "OFF"
    font "gui/fonts/sdf_MetronBook24"
-   color 0.922 0.937 0.894 1
+   color 0.925 0.965 0.961 1
    "text halign" center
    "text valign" center
   }
   TextWidgetClass LblOrch {
-   position 460 674
-   size 412 18
+   position 460 675
+   size 412 21
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 13
+   userID 16
    text "Group coordination"
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 13
+   "exact text size" 16
    "text valign" center
-   color 0.612 0.682 0.627 1
+   color 0.671 0.765 0.784 1
   }
   ImageWidgetClass BtnOrchBg {
-   position 460 694
+   position 460 697
    size 412 36
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.125 0.165 0.145 1
+   color 0.145 0.205 0.224 1
    mode blend
   }
   ButtonWidgetClass BtnOrch {
-   position 460 694
+   position 460 697
    size 412 36
    hexactpos 1
    vexactpos 1
@@ -633,39 +839,39 @@ FrameWidgetClass IsuArenaRoot {
    style Empty
    text "OFF"
    font "gui/fonts/sdf_MetronBook24"
-   color 0.922 0.937 0.894 1
+   color 0.925 0.965 0.961 1
    "text halign" center
    "text valign" center
   }
   TextWidgetClass LblTarget {
-   position 888 494
-   size 412 18
+   position 888 489
+   size 412 21
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 13
+   userID 16
    text "Send commands to"
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 13
+   "exact text size" 16
    "text valign" center
-   color 0.612 0.682 0.627 1
+   color 0.671 0.765 0.784 1
   }
   ImageWidgetClass BtnTargetBg {
-   position 888 514
+   position 888 511
    size 412 36
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.125 0.165 0.145 1
+   color 0.145 0.205 0.224 1
    mode blend
   }
   ButtonWidgetClass BtnTarget {
-   position 888 514
+   position 888 511
    size 412 36
    hexactpos 1
    vexactpos 1
@@ -674,39 +880,39 @@ FrameWidgetClass IsuArenaRoot {
    style Empty
    text "Targeted NPC"
    font "gui/fonts/sdf_MetronBook24"
-   color 0.922 0.937 0.894 1
+   color 0.925 0.965 0.961 1
    "text halign" center
    "text valign" center
   }
   TextWidgetClass LblKeyStop {
-   position 888 554
-   size 412 18
+   position 888 551
+   size 412 21
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 13
+   userID 16
    text "Hold position"
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 13
+   "exact text size" 16
    "text valign" center
-   color 0.612 0.682 0.627 1
+   color 0.671 0.765 0.784 1
   }
   ImageWidgetClass KeyStopHeadBg {
-   position 888 574
+   position 888 573
    size 412 36
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.125 0.165 0.145 1
+   color 0.145 0.205 0.224 1
    mode blend
   }
   ButtonWidgetClass KeyStopHead {
-   position 888 574
+   position 888 573
    size 412 36
    hexactpos 1
    vexactpos 1
@@ -715,39 +921,39 @@ FrameWidgetClass IsuArenaRoot {
    style Empty
    text "Num 5"
    font "gui/fonts/sdf_MetronBook24"
-   color 0.922 0.937 0.894 1
+   color 0.925 0.965 0.961 1
    "text halign" center
    "text valign" center
   }
   TextWidgetClass LblKeyGoto {
-   position 888 614
-   size 412 18
+   position 888 613
+   size 412 21
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 13
+   userID 16
    text "Move to target"
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 13
+   "exact text size" 16
    "text valign" center
-   color 0.612 0.682 0.627 1
+   color 0.671 0.765 0.784 1
   }
   ImageWidgetClass KeyGotoHeadBg {
-   position 888 634
+   position 888 635
    size 412 36
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.125 0.165 0.145 1
+   color 0.145 0.205 0.224 1
    mode blend
   }
   ButtonWidgetClass KeyGotoHead {
-   position 888 634
+   position 888 635
    size 412 36
    hexactpos 1
    vexactpos 1
@@ -756,39 +962,39 @@ FrameWidgetClass IsuArenaRoot {
    style Empty
    text "Num 0"
    font "gui/fonts/sdf_MetronBook24"
-   color 0.922 0.937 0.894 1
+   color 0.925 0.965 0.961 1
    "text halign" center
    "text valign" center
   }
   TextWidgetClass LblKeyRadial {
-   position 888 674
-   size 412 18
+   position 888 675
+   size 412 21
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 13
+   userID 16
    text "Command wheel"
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 13
+   "exact text size" 16
    "text valign" center
-   color 0.612 0.682 0.627 1
+   color 0.671 0.765 0.784 1
   }
   ImageWidgetClass KeyRadialHeadBg {
-   position 888 694
+   position 888 697
    size 412 36
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.125 0.165 0.145 1
+   color 0.145 0.205 0.224 1
    mode blend
   }
   ButtonWidgetClass KeyRadialHead {
-   position 888 694
+   position 888 697
    size 412 36
    hexactpos 1
    vexactpos 1
@@ -797,39 +1003,39 @@ FrameWidgetClass IsuArenaRoot {
    style Empty
    text "Num ,"
    font "gui/fonts/sdf_MetronBook24"
-   color 0.922 0.937 0.894 1
+   color 0.925 0.965 0.961 1
    "text halign" center
    "text valign" center
   }
   TextWidgetClass LblMic {
-   position 1316 494
-   size 412 18
+   position 1316 489
+   size 412 21
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 13
+   userID 16
    text "Microphone"
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 13
+   "exact text size" 16
    "text valign" center
-   color 0.612 0.682 0.627 1
+   color 0.671 0.765 0.784 1
   }
   ImageWidgetClass BtnMicBg {
-   position 1316 514
+   position 1316 511
    size 412 36
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.125 0.165 0.145 1
+   color 0.145 0.205 0.224 1
    mode blend
   }
   ButtonWidgetClass BtnMic {
-   position 1316 514
+   position 1316 511
    size 412 36
    hexactpos 1
    vexactpos 1
@@ -838,39 +1044,39 @@ FrameWidgetClass IsuArenaRoot {
    style Empty
    text "ON"
    font "gui/fonts/sdf_MetronBook24"
-   color 0.922 0.937 0.894 1
+   color 0.925 0.965 0.961 1
    "text halign" center
    "text valign" center
   }
   TextWidgetClass LblComic {
-   position 1316 554
-   size 412 18
+   position 1316 551
+   size 412 21
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 13
+   userID 16
    text "Speech bubbles"
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 13
+   "exact text size" 16
    "text valign" center
-   color 0.612 0.682 0.627 1
+   color 0.671 0.765 0.784 1
   }
   ImageWidgetClass BtnComicBg {
-   position 1316 574
+   position 1316 573
    size 412 36
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.125 0.165 0.145 1
+   color 0.145 0.205 0.224 1
    mode blend
   }
   ButtonWidgetClass BtnComic {
-   position 1316 574
+   position 1316 573
    size 412 36
    hexactpos 1
    vexactpos 1
@@ -879,39 +1085,39 @@ FrameWidgetClass IsuArenaRoot {
    style Empty
    text "ON"
    font "gui/fonts/sdf_MetronBook24"
-   color 0.922 0.937 0.894 1
+   color 0.925 0.965 0.961 1
    "text halign" center
    "text valign" center
   }
   TextWidgetClass LblHud {
-   position 1316 614
-   size 412 18
+   position 1316 613
+   size 412 21
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 13
+   userID 16
    text "Squad display (HUD)"
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 13
+   "exact text size" 16
    "text valign" center
-   color 0.612 0.682 0.627 1
+   color 0.671 0.765 0.784 1
   }
   ImageWidgetClass BtnHudBg {
-   position 1316 634
+   position 1316 635
    size 412 36
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.125 0.165 0.145 1
+   color 0.145 0.205 0.224 1
    mode blend
   }
   ButtonWidgetClass BtnHud {
-   position 1316 634
+   position 1316 635
    size 412 36
    hexactpos 1
    vexactpos 1
@@ -920,39 +1126,39 @@ FrameWidgetClass IsuArenaRoot {
    style Empty
    text "RIGHT"
    font "gui/fonts/sdf_MetronBook24"
-   color 0.922 0.937 0.894 1
+   color 0.925 0.965 0.961 1
    "text halign" center
    "text valign" center
   }
   TextWidgetClass LblNpcTts {
-   position 1316 674
-   size 412 18
+   position 1316 675
+   size 412 21
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 13
-   text "Developer mode / NPC radio voices"
+   userID 16
+   text "NPC radio voices"
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 13
+   "exact text size" 16
    "text valign" center
-   color 0.612 0.682 0.627 1
+   color 0.671 0.765 0.784 1
   }
   ImageWidgetClass BtnNpcTtsBg {
-   position 1316 694
+   position 1316 697
    size 412 36
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.125 0.165 0.145 1
+   color 0.145 0.205 0.224 1
    mode blend
   }
   ButtonWidgetClass BtnNpcTts {
-   position 1316 694
+   position 1316 697
    size 412 36
    hexactpos 1
    vexactpos 1
@@ -961,131 +1167,185 @@ FrameWidgetClass IsuArenaRoot {
    style Empty
    text "OFF"
    font "gui/fonts/sdf_MetronBook24"
-   color 0.922 0.937 0.894 1
+   color 0.925 0.965 0.961 1
    "text halign" center
    "text valign" center
   }
   TextWidgetClass ModeNote {
-   position 32 738
-   size 412 20
+   position 32 740
+   size 412 23
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 13
+   userID 15
    text "Work together and survive as a team."
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 13
+   "exact text size" 15
    "text valign" center
-   color 0.612 0.682 0.627 1
+   color 0.671 0.765 0.784 1
   }
   TextWidgetClass OrchNote {
-   position 460 738
-   size 412 20
+   position 460 740
+   size 412 23
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 13
-   text "Shared goals, independent decisions."
+   userID 15
+   text "When enabled, the group shares reports."
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 13
+   "exact text size" 15
    "text valign" center
-   color 0.612 0.682 0.627 1
+   color 0.671 0.765 0.784 1
   }
   TextWidgetClass ControlsNote {
-   position 888 738
-   size 412 20
+   position 888 740
+   size 412 23
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 13
+   userID 15
    text "Click a key to change its assignment."
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 13
+   "exact text size" 15
    "text valign" center
-   color 0.612 0.682 0.627 1
+   color 0.671 0.765 0.784 1
   }
   TextWidgetClass NpcTtsNote {
-   position 1316 738
-   size 412 20
+   position 1316 740
+   size 412 23
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 13
+   userID 15
    text "Only available in developer mode."
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 13
+   "exact text size" 15
    "text valign" center
-   color 0.612 0.682 0.627 1
+   color 0.671 0.765 0.784 1
   }
-  ImageWidgetClass FooterRule {
-   position 32 778
-   size 1696 1
+  ImageWidgetClass FooterBand {
+   position 0 776
+   size 1760 124
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.235 0.290 0.255 1
+   color 0.082 0.129 0.145 1
+   mode blend
+  }
+  ImageWidgetClass FooterRule {
+   position 0 776
+   size 1760 1
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
+   ignorepointer 1
+   color 0.204 0.302 0.314 1
    mode blend
   }
   TextWidgetClass CostLabel {
    position 32 792
-   size 1040 18
+   size 530 20
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 13
+   userID 15
    text "SESSION COST"
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 13
+   "exact text size" 15
    "text valign" center
-   color 0.612 0.682 0.627 1
+   color 0.671 0.765 0.784 1
   }
   TextWidgetClass CostText {
-   position 32 813
-   size 1040 26
+   position 32 814
+   size 530 28
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 16
+   userID 18
    text "No cost recorded yet"
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 16
+   "exact text size" 18
    "text valign" center
-   color 0.922 0.937 0.894 1
+   color 0.925 0.965 0.961 1
   }
-  ImageWidgetClass BtnStopBg {
-   position 1216 796
-   size 168 44
+  ImageWidgetClass FooterSplit {
+   position 590 794
+   size 1 48
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.220 0.125 0.114 1
+   color 0.204 0.302 0.314 1
+   mode blend
+  }
+  TextWidgetClass ActiveLabel {
+   position 620 792
+   size 548 20
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
+   ignorepointer 1
+   userID 15
+   text "ACTIVE SURVIVORS"
+   font "gui/fonts/sdf_MetronBook24"
+   "exact text" 1
+   "exact text size" 15
+   "text valign" center
+   color 0.671 0.765 0.784 1
+  }
+  TextWidgetClass ActiveSummary {
+   position 620 814
+   size 570 28
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
+   ignorepointer 1
+   userID 18
+   text ""
+   font "gui/fonts/sdf_MetronBook24"
+   "exact text" 1
+   "exact text size" 18
+   "text valign" center
+   color 0.925 0.965 0.961 1
+  }
+  ImageWidgetClass BtnStopBg {
+   position 1200 792
+   size 176 52
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
+   ignorepointer 1
+   color 0.255 0.132 0.145 1
    mode blend
   }
   ButtonWidgetClass BtnStop {
-   position 1216 796
-   size 168 44
+   position 1200 792
+   size 176 52
    hexactpos 1
    vexactpos 1
    hexactsize 1
@@ -1093,24 +1353,24 @@ FrameWidgetClass IsuArenaRoot {
    style Empty
    text "STOP"
    font "gui/fonts/sdf_MetronBook24"
-   color 0.941 0.694 0.627 1
+   color 1 0.663 0.608 1
    "text halign" center
    "text valign" center
   }
   ImageWidgetClass BtnStartBg {
-   position 1408 796
-   size 320 44
+   position 1392 792
+   size 336 52
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.714 0.835 0.604 1
+   color 0.380 0.894 0.765 1
    mode blend
   }
   ButtonWidgetClass BtnStart {
-   position 1408 796
-   size 320 44
+   position 1392 792
+   size 336 52
    hexactpos 1
    vexactpos 1
    hexactsize 1
@@ -1118,25 +1378,25 @@ FrameWidgetClass IsuArenaRoot {
    style Empty
    text "START CO-OP"
    font "gui/fonts/sdf_MetronBook24"
-   color 0.067 0.106 0.063 1
+   color 0.020 0.098 0.094 1
    "text halign" center
    "text valign" center
   }
   TextWidgetClass HintLine1 {
-   position 32 861
-   size 1696 20
+   position 32 858
+   size 1696 24
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 13
-   text "Insert: close menu     /     Right-click camp: reset position     /     Your choices stay selected during this game session."
+   userID 15
+   text "Insert closes the menu     /     Right-click camp to reset it     /     Your settings stay selected during this session."
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 13
+   "exact text size" 15
    "text valign" center
-   color 0.612 0.682 0.627 1
+   color 0.671 0.765 0.784 1
   }
   FrameWidgetClass DdPopup {
    position 0 0

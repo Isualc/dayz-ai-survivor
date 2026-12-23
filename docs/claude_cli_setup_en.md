@@ -49,10 +49,12 @@ You pick a model per NPC in `arena/agents.json` or live in the in-game setup men
 |---|---|---|
 | `sonnet`, `opus`, `haiku` (no prefix) | Claude via your **Max/Pro plan login** | `claude /login` |
 | `api/sonnet`, `api/opus`, `api/haiku`, `api/<full-id>` | Claude via the **real Anthropic API** (billed) | `ANTHROPIC_API_KEY` |
-| `openai/gpt-5.5`, `google/gemini-3.5-flash`, `xai/grok-4.3` | **claude-code-router** translating Anthropic ⇄ OpenAI/Gemini/xAI | router on port 3456 + provider key |
+| `openai/gpt-6.1-terra`, `google/gemini-4-neon`, `xai/grok-4.7` | **claude-code-router** translating Anthropic ⇄ OpenAI/Gemini/xAI | router on port 3456 + provider key |
 | `local/gemma-4-E4B-it` | **llama-server** (local GGUF, free, offline) | llama-server on port 8080 |
 
-In all cases Claude Code stays the engine; `ANTHROPIC_BASE_URL` is just redirected to the right endpoint. The short aliases map to full IDs in `ANTHROPIC_API_ALIASES` inside `run_agent.py` (`sonnet → claude-sonnet-4-6`, `opus → claude-opus-4-8`, `haiku → claude-haiku-4-5-...`). Bumping a model is a one-line edit there (and in the router config / menu list).
+The API aliases in `daemon/llm_backends.py` select `claude-sonnet-5-6`, `claude-opus-5-6` and `claude-haiku-5-5`. The unprefixed auto choices follow your Claude CLI account. For a fixed version, select Sonnet 5.6 or Opus 5.6 in the menu. Both use adaptive thinking. Set `ISU_THINKING_EFFORT` to change the default effort of `low`.
+
+Codex and Antigravity use separate CLIs. Direct providers such as DeepSeek use their own keys. Check the [provider table](survival_2026-12-13.md) for the available routes.
 
 The arena supervisor (`daemon/arena_supervisor.py`) starts the router or llama-server automatically when a turn needs one, so you normally just pick the model and play.
 

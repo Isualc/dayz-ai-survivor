@@ -94,7 +94,7 @@ class PersonaRulesTest(unittest.TestCase):
                        "## Lagerfeuer-Runde", "## Harte Regeln"):
             self.assertIn(header, self.persona)
         # Bestehende Leitregeln, auf die die neuen Zeilen aufbauen
-        for rule in ("**Treffpunkt-Leine:**", "**Leerlauf gibt es nicht.**",
+        for rule in ("**Treffpunkt und Rückweg.**", "**Leerlauf gibt es nicht.**",
                      "**Beende keinen Zug im Stehen.**", "**Taktik statt Sturheit:**"):
             self.assertIn(rule, self.persona)
 

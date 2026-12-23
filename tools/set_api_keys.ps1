@@ -12,6 +12,7 @@
 #   xAI    : https://console.x.ai
 #   Mistral: https://console.mistral.ai
 #   Moonshot/Kimi: https://platform.kimi.ai
+#   DeepSeek: https://platform.deepseek.com/api_keys
 # Codex CLI / Antigravity CLI verwenden separat ihren vorhandenen Login.
 
 $keys = @(
@@ -19,7 +20,8 @@ $keys = @(
     @{ Name = "GEMINI_API_KEY"; Label = "Google Gemini API (Cloud-Router)"; CcrProvider = "gemini" },
     @{ Name = "XAI_API_KEY"; Label = "xAI API (Cloud-Router)"; CcrProvider = "xai" },
     @{ Name = "MISTRAL_API_KEY"; Label = "Mistral API (direkt)"; CcrProvider = "" },
-    @{ Name = "MOONSHOT_API_KEY"; Label = "Moonshot/Kimi API (direkt)"; CcrProvider = "" }
+    @{ Name = "MOONSHOT_API_KEY"; Label = "Moonshot/Kimi API (direkt)"; CcrProvider = "" },
+    @{ Name = "DEEPSEEK_API_KEY"; Label = "DeepSeek API (direkt)"; CcrProvider = "" }
 )
 
 Write-Host "=== ISU SURVIVOR - API-Keys einrichten ===" -ForegroundColor Cyan
@@ -89,5 +91,5 @@ Write-Host "neuen Keys NICHT - einmal schliessen und neu starten (start_game.bat
 Write-Host "Codex CLI: 'codex login'; Antigravity CLI: 'agy' einmal interaktiv anmelden."
 Write-Host "Im Arena-Menue 'Codex CLI' / 'Antigravity CLI' nutzt diesen Login (Kontolimits gelten)."
 Write-Host "Gemini CLI unterstuetzt keinen persoenlichen Google-Login mehr; dafuer Antigravity waehlen."
-Write-Host "Mistral und Moonshot brauchen keinen claude-code-router."
+Write-Host "Mistral, Moonshot und DeepSeek brauchen keinen claude-code-router."
 pause

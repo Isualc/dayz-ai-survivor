@@ -105,6 +105,10 @@ foreach ($n in $clientNames) {
 # 5) SERVER ZULETZT und SAUBER (kritisch: Persistenz speichern). NIE Force.
 Write-Host "[5/5] Server SAUBER stoppen (Persistenz speichern)..." -ForegroundColor Cyan
 powershell -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "stop_server.ps1")
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "Serverstopp fehlgeschlagen. Speichern nicht bestaetigt." -ForegroundColor Red
+    exit 1
+}
 
 Write-Host ""
-Write-Host "FERTIG. Alles geschlossen, Server-Persistenz gespeichert." -ForegroundColor Green
+Write-Host "FERTIG. Spiel und ISU-Server geschlossen." -ForegroundColor Green

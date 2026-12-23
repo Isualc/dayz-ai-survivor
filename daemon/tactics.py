@@ -12,12 +12,12 @@ Wird vom MCP-Server genutzt; für Tests auch direkt aufrufbar:
 import json
 import math
 import os
-import random
 import re
 import sys
 import time
 
 from bridge import Bridge, DEFAULT_PROFILE, interrupt_reason, interrupt_text
+import foraging
 
 LEARNED_FILE = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -123,7 +123,7 @@ def is_own_drop(entry: dict, drops: list[dict], npc: dict | None = None) -> bool
 # Die Rezeptlogik lebt hier; die Mod kennt nur consume_item/give_item/spawn_item.
 RECIPES = {
     "fireplace": {"mats": {"WoodenStick": 2, "Rag": 1}, "result": "Fireplace",
-                  "place": True, "desc": "Lagerfeuer (wird vor dir platziert)"},
+                  "place": True, "desc": "Unangezündete Feuerstelle (wird vor dir platziert)"},
     "stone_knife": {"mats": {"SmallStone": 2}, "result": "StoneKnife",
                     "place": False, "desc": "Steinmesser"},
     "splint": {"mats": {"WoodenStick": 2, "Rag": 1}, "result": "Splint",
@@ -204,17 +204,53 @@ USEFUL_PATTERNS = ["Matchbox", "Lighter", "Canteen", "WaterBottle", "CanOpener",
 # Fleisch/Fisch, das roh aus hunt/harvest/fish kommt und vor dem Essen ans
 # Feuer muss. Classname unterscheidet roh/gegart NICHT (FoodStage) - die Mod
 # meldet beim cook selbst "nichts Rohes", wenn schon alles gegart ist.
-RAW_FOOD_PATTERNS = ("SteakMeat", "LegMeat", "BreastMeat", "Fillet",
-                     "Carp", "Mackerel", "Lard")
+RAW_FOOD_PATTERNS = ("SteakMeat", "LegMeat", "BreastMeat", "Fillet", "Lard")
 
-FOOD_PATTERNS = ["Apple", "Pear", "Plum", "Tomato", "Potato", "Zucchini",
-                 "GreenBellPepper", "Banana", "Orange", "Kiwi",
-                 "SpaghettiCan", "BakedBeansCan", "SardinesCan", "TunaCan",
-                 "PeachesCan", "UnknownFoodCan", "DogFoodCan", "CatFoodCan",
-                 "PorkCan", "Lunchmeat", "BrisketSpread", "PowderedMilk",
-                 "Cereal", "Rice", "Crackers", "Chips", "Chocolate", "Honey",
-                 "Marmalade", "Zagorky", "SodaCan", "Pipsi", "Cola", "Spite",
-                 "Kvass", "Fronta"]
+
+def is_cookable_food(cn: str) -> bool:
+    # Kleine Fische werden ganz gegart. Carp/Mackerel sind vor dem Filetieren
+    # als IsCorpse markiert. "Sardines" darf nicht auf "SardinesCan" passen.
+    return cn in {"Bitterlings", "RoundGoby", "Sardines", "Shrimp"} or any(
+        p.lower() in cn.lower() for p in RAW_FOOD_PATTERNS)
+
+
+def edible_stage(cn: str, stage) -> bool:
+    if "human" in cn.lower() or stage in (5, 6, "BURNED", "ROTTEN", "burned", "rotten"):
+        return False
+    return not is_cookable_food(cn) or stage in (
+        2, 3, 4, "BAKED", "BOILED", "DRIED", "baked", "boiled", "dried")
+
+# Exakte Klassen statt Teilstrings: "Orange" traf auch Truck_01_Door_2_1_OrangeRust.
+# UnknownFoodCan_Opened trägt in Vanilla FOOD_POISON, daher auch die geschlossene
+# Variante nicht als Proviant einplanen.
+CANNED_FOOD = {"SpaghettiCan", "BakedBeansCan", "SardinesCan", "TunaCan",
+               "PeachesCan", "CrabCan", "TacticalBaconCan", "DogFoodCan",
+               "CatFoodCan", "PorkCan", "Lunchmeat", "Pajka", "Pate", "BrisketSpread",
+               "HalvaCan", "SarmaCan"}
+# Nur die konkreten Speisepilze aus den Karten-Tabellen, kein "*Mushroom".
+EDIBLE_MUSHROOMS = {"AgaricusMushroom", "AuriculariaMushroom", "BoletusMushroom",
+                    "LactariusMushroom", "MacrolepiotaMushroom", "PleurotusMushroom"}
+FOOD_CLASSES = CANNED_FOOD | {cn + "_Opened" for cn in CANNED_FOOD} | {
+    "Apple", "Pear", "Plum", "Tomato", "Potato", "Zucchini", "SlicedPumpkin",
+    "GreenBellPepper", "Banana", "Orange", "Kiwi", "PowderedMilk", "BoxCerealCrunchin",
+    "Cereal", "Rice", "Crackers", "Chips", "Chocolate", "Honey", "Marmalade", "Zagorky",
+    "ZagorkyChocolate", "ZagorkyPeanuts", "SaltySticks", "SaltyMix", "SpicyCrackers",
+    "Achar", "Figs"} | EDIBLE_MUSHROOMS
+
+
+def is_food_class(cn: str) -> bool:
+    return cn in FOOD_CLASSES or cn.startswith(("Zagorky_", "Snack_", "Candycane_"))
+
+
+def is_soda(cn: str) -> bool:
+    return (cn.startswith("SodaCan_") and cn != "SodaCan_Empty") or cn in {
+        "SodaCan", "Pipsi", "Cola", "Spite", "Kvass", "Fronta",
+        "SmallGlassBottle_Afza", "SmallGlassBottle_Jallab"}
+
+
+def is_packaged_drink(cn: str) -> bool:
+    # AyranBottle ist eine wiederbefüllbare Flasche und kann verunreinigt sein.
+    return is_soda(cn) or cn in {"Ayran", "Lassi_Mango", "Lassi_Masala", "Lassi_Mint"}
 
 
 # Anbauteile tragen den Waffennamen als Substring (SSG82Optic, AK74_WoodBttstck)
@@ -347,12 +383,30 @@ def score_ground_item(entry: dict, inventory: list[dict],
         return 0
 
     for pattern in MEDICAL_PATTERNS:
+        # "Rag" is a full class, not the middle of e.g. "GarageDoor".
+        if pattern == "Rag" and cn != "Rag":
+            continue
         if pattern.lower() in cn.lower():
             return 70
 
-    for pattern in FOOD_PATTERNS:
-        if pattern.lower() in cn.lower():
-            return 65
+    liquid = is_packaged_drink(cn) or (entry.get("item_kind") == "drink" and "liquid_safe" in entry)
+    if is_food_class(cn) or liquid or is_cookable_food(cn):
+        if entry.get("item_kind") not in (None, "", "drink" if liquid else "food"):
+            return 0
+        safety = entry.get("liquid_safe" if liquid else "food_safe", True)
+        if entry.get("frozen", False) not in (False, 0) or safety not in (True, 1):
+            return 0
+        health = entry.get("health", 100)
+        if not isinstance(health, (int, float)) or not math.isfinite(health) or health <= 5:
+            return 0
+        if cn in EDIBLE_MUSHROOMS and "food_safe" not in entry:
+            return 0
+        if not edible_stage(cn, entry.get("food_stage")):
+            return 0
+        qty = entry.get("quantity", 1)
+        if cn not in CANNED_FOOD and (not isinstance(qty, (float, int)) or qty <= 0):
+            return 0
+        return 65
 
     for pattern in USEFUL_PATTERNS:
         if pattern.lower() in cn.lower():
@@ -362,12 +416,13 @@ def score_ground_item(entry: dict, inventory: list[dict],
 
 
 def loot_area(bridge: Bridge, max_items: int = 6, time_budget: float = 180.0,
-              log=print) -> dict:
+              log=print, *, explore_command_id: str | None = None) -> dict:
     """Sichtbare lohnende Bodenitems einsammeln (nächstes/bestes zuerst).
 
     Bricht ab bei Gefahr in der Nähe (Infizierter/Raubtier < 40 m) und bei
     Spieler-Funk (interruptible) - vorher sammelte der NPC bis zu 240 s stur
     weiter und war für den Spieler taub."""
+    from survival import Provisions, _modern_bridge
     deadline = time.monotonic() + time_budget
     haul: list[str] = []
     failed: set[str] = set()
@@ -399,6 +454,7 @@ def loot_area(bridge: Bridge, max_items: int = 6, time_budget: float = 180.0,
         # Mensch <= 10 m: nur dann zählt Kleidung vor den Füßen als Übergabe.
         human_near = any(e.get("kind") == "player" and e.get("distance", 99) <= 10.0
                          for e in state.get("nearby", []))
+        stock = Provisions(state)
         candidates = []
         for e in state.get("nearby", []):
             if e.get("kind") != "item":
@@ -410,7 +466,7 @@ def loot_area(bridge: Bridge, max_items: int = 6, time_budget: float = 180.0,
                 ignored.add(cn)
                 continue
             score = score_ground_item(e, inventory, human_near=human_near)
-            if score > 0:
+            if score > 0 and stock.allow_loot(e):
                 candidates.append((score, e.get("distance", 99), cn))
 
         if not candidates:
@@ -420,9 +476,18 @@ def loot_area(bridge: Bridge, max_items: int = 6, time_budget: float = 180.0,
         score, dist, target = candidates[0]
         log(f"  loot: {target} (score {score}, {dist:.0f} m)")
 
+        if explore_command_id is not None:
+            aborted = _explore_block(bridge, bridge.read_state() or {}, explore_command_id)
+            if aborted:
+                break
         remaining = max(20.0, deadline - time.monotonic())
+        guard = {}
+        if explore_command_id and _modern_bridge(state, (0, 13, 0)):
+            guard["expected_id"] = explore_command_id
         result = bridge.run("pickup", text=target, timeout=min(150.0, remaining),
-                            interruptible=True)
+                            interruptible=True, **guard)
+        if explore_command_id is not None:
+            explore_command_id = result.get("id") or ""
         if result.get("status") == "done":
             haul.append(target)
             # Aufnahme-Animation + 1-Hz-State abwarten, sonst sieht die
@@ -430,6 +495,13 @@ def loot_area(bridge: Bridge, max_items: int = 6, time_budget: float = 180.0,
             time.sleep(3.0)
         elif result.get("status") == "interrupted":
             aborted = "Looten sofort abgebrochen: " + interrupt_reason(result)
+            break
+        elif result.get("status") == "running":
+            aborted = "Aufnahme läuft noch. Ergebnis abwarten."
+            break
+        elif any(s in str(result.get("detail", "")).lower() for s in ("kein platz", "inventar voll", "haende voll")):
+            failed.add(target)
+            aborted = "Inventar voll. Keine weiteren Gegenstände anfordern."
             break
         else:
             failed.add(target)
@@ -666,7 +738,8 @@ def craft(bridge: Bridge, recipe_name: str, log=print) -> str:
             return f"Materialverbrauch fehlgeschlagen: {result.get('detail')}"
 
     if recipe.get("place"):
-        result = bridge.run("spawn_item", text=recipe["result"], timeout=20)
+        tinder = {"item": "Rag"} if recipe["result"] == "Fireplace" and recipe["mats"].get("Rag") else {}
+        result = bridge.run("spawn_item", text=recipe["result"], timeout=20, **tinder)
     else:
         result = bridge.run("give_item", text=recipe["result"], timeout=20)
 
@@ -759,9 +832,9 @@ def _has_raw_food(state: dict) -> bool:
     """Rohes Fleisch/Fisch im Inventar (Classname-Heuristik, s. RAW_FOOD_PATTERNS)."""
     for item in state.get("inventory", []):
         cn = item.get("classname", "")
-        if item.get("food_stage") in (2, 3, 4, 5, 6):
+        if item.get("food_stage") not in (None, 1, "RAW", "raw") or "human" in cn.lower():
             continue  # cooked/ruined food must not trigger an endless cook loop
-        if any(p.lower() in cn.lower() for p in RAW_FOOD_PATTERNS):
+        if is_cookable_food(cn):
             return True
     return False
 
@@ -1094,26 +1167,83 @@ def find_item(bridge: Bridge, pattern: str) -> str:
     return "\n".join(lines)
 
 
+def _explore_block(bridge, state, expected_id=None):
+    """Recheck ownership between route planning, movement and each pickup."""
+    from survival import travel_active
+
+    npc = state.get("npc") or {}
+    cmd = state.get("command") or {}
+    if npc.get("in_vehicle"):
+        return VEHICLE_BLOCK_TEXT
+    if not npc.get("alive") or npc.get("unconscious"):
+        return "Kein freier Suchauftrag möglich."
+    if npc.get("following"):
+        return "Folgeauftrag bleibt aktiv."
+    if cmd.get("action") == "stop" or cmd.get("id") == "player_halt":
+        return "Halt bleibt aktiv. Auf einen neuen Auftrag warten."
+    if cmd.get("status") == "running" or (expected_id is not None and (cmd.get("id") or "") != expected_id):
+        return "Anderer Auftrag hat Vorrang. Suche ausgesetzt."
+    if getattr(bridge, "cmd_file", None) and os.path.exists(bridge.cmd_file):
+        return "Ein Befehl wartet bereits auf Ausführung."
+    if (getattr(bridge, "survival_travel_active", False)
+            or (getattr(bridge, "dir", None) and getattr(bridge, "npc_id", None) and travel_active(bridge))):
+        return "Fernreise bleibt aktiv. Suche erst nach Ankunft fortsetzen."
+    return ""
+
+
 def explore_step(bridge: Bridge, log=print) -> str:
-    """Ein Such-Schritt: in eine zufällige Richtung ~100 m, dort looten."""
+    """Ein kurzer Abschnitt zu einer beobachteten Quelle oder einem möglichen Fundort."""
+    from survival import _modern_bridge
     state = bridge.read_state() or {}
+    blocked = _explore_block(bridge, state)
+    if blocked:
+        return blocked
+    initial_id = (state.get("command") or {}).get("id") or ""
     npc = state.get("npc", {})
     x, z = npc.get("pos_x", 0.0), npc.get("pos_z", 0.0)
+    foraging.observe(bridge, state)
+    leg = foraging.suggest(bridge, state, max_step=120)
+    if leg:
+        tx, tz = leg["x"], leg["z"]
+    elif (state.get("world") or {}).get("size_m"):
+        return "Keine freie Suchroute. Standort prüfen oder neues Ziel mit der Gruppe abstimmen."
+    else:
+        # Older bridges lack world metadata. Avoid blind walks off the south
+        # edge and vary the heading by snapshot instead of looping in place.
+        angle = math.radians((int(state.get("seq", 0)) * 137) % 360)
+        tx, tz = foraging.bound_target(state, x + 100 * math.sin(angle), z + 100 * math.cos(angle))
 
-    bearing = random.uniform(0, 2 * math.pi)
-    dist = random.uniform(90, 130)
-    tx = x + math.sin(bearing) * dist
-    tz = z + math.cos(bearing) * dist
-
-    result = bridge.run("move_to", x=tx, z=tz, timeout=90, interruptible=True)
+    # The first mission index can take time. A player may have given a
+    # direct order while we were still looking for a destination.
+    blocked = _explore_block(bridge, bridge.read_state() or {}, initial_id)
+    if blocked:
+        return blocked
+    guard = {"expected_id": initial_id} if initial_id and _modern_bridge(state, (0, 13, 0)) else {}
+    result = bridge.run("move_to", x=tx, z=tz, timeout=90, interruptible=True, **guard)
     if result.get("status") == "interrupted":
         return interrupt_text(result)
+    if result.get("status") == "running":
+        return "Suchstrecke läuft noch. Auf Abschluss warten und dann die Umgebung prüfen."
+    after = bridge.read_state() or {}
+    move_id = result.get("id") or ""
+    blocked = _explore_block(bridge, after, move_id)
+    if blocked:
+        return blocked
+    if result.get("status") not in ("done", "failed"):
+        return "Suchstrecke nicht bestätigt. Vor dem Einsammeln die Lage prüfen."
+    if leg:
+        foraging.finish(bridge, after, leg, result.get("status") == "done")
     move_note = "Angekommen" if result.get("status") == "done" \
         else f"Bewegung: {result.get('detail')}"
 
-    loot = loot_area(bridge, max_items=4, time_budget=60, log=log)
+    loot = loot_area(bridge, max_items=4, time_budget=60, log=log, explore_command_id=move_id)
     haul = ", ".join(loot["haul"]) if loot["haul"] else "nichts Lohnendes"
-    text = f"{move_note} bei x={tx:.0f} z={tz:.0f}. Eingesammelt: {haul}."
+    pos = after.get("npc") or {}
+    text = (f"{move_note} bei x={pos.get('pos_x', x):.0f} z={pos.get('pos_z', z):.0f}. "
+            f"Eingesammelt: {haul}.")
+    if leg:
+        text += (f" Suchziel: {leg['reason']} bei x={leg['target_x']:.0f} z={leg['target_z']:.0f}."
+                 if result.get("status") == "done" else " Blockierte Richtung vorerst meiden.")
     if loot.get("ignored"):
         text += " Eigene Ablagen liegen gelassen: " + ", ".join(loot["ignored"]) + "."
     if loot.get("aborted"):

@@ -34,8 +34,11 @@ class BackendContracts(unittest.TestCase):
         self.assertEqual(parse_backend("codex/default").model, "")
         self.assertEqual(parse_backend("gemini-cli/gemini-exp-123").model, "gemini-exp-123")
         self.assertEqual(parse_backend("moonshot/kimi-k3").selector, "moonshot/kimi-k3")
+        self.assertEqual(parse_backend("DeepSeek/Custom-ID").selector, "deepseek/Custom-ID")
+        self.assertTrue(is_native_backend("DeepSeek/Custom-ID"))
         self.assertFalse(is_native_backend("local/qwen"))
-        for selector in ("codex", "codex/", "mistral/default", "unknown/m", "moonshot/a b"):
+        for selector in ("codex", "codex/", "mistral/default", "unknown/m", "moonshot/a b",
+                         "deepseek/", "deepseek/default", "deepseek/a b"):
             with self.subTest(selector=selector), self.assertRaises(BackendError):
                 parse_backend(selector)
 
@@ -69,13 +72,15 @@ class BackendContracts(unittest.TestCase):
     def test_cli_commands_disable_host_tools_and_api_key_billing(self):
         for provider in ("codex", "gemini-cli"):
             with self.subTest(provider=provider), tempfile.TemporaryDirectory() as folder:
-                env = {"OPENAI_API_KEY": "private", "GEMINI_API_KEY": "private", "MOONSHOT_API_KEY": "private"}
+                env = {"OPENAI_API_KEY": "private", "GEMINI_API_KEY": "private",
+                       "MOONSHOT_API_KEY": "private", "DEEPSEEK_API_KEY": "private"}
                 with patch("llm_backends.cli_launch", return_value=[provider]):
                     planner = CliPlanner(parse_backend(provider + "/default"), env=env)
                 command, child_env = planner.command(Path(folder))
                 self.assertNotIn("OPENAI_API_KEY", child_env)
                 self.assertNotIn("GEMINI_API_KEY", child_env)
                 self.assertNotIn("MOONSHOT_API_KEY", child_env)
+                self.assertNotIn("DEEPSEEK_API_KEY", child_env)
                 self.assertNotIn("--yolo", command)
                 self.assertNotIn("--dangerously-bypass-approvals-and-sandbox", command)
                 if provider == "codex":
@@ -114,13 +119,14 @@ class BackendContracts(unittest.TestCase):
                 parse_decision(invalid, {"observe"})
 
     def test_model_specific_kimi_parameters_and_budget(self):
-        for model in ("kimi-k3", "kimi-k2.6", "kimi-k2.7-code", "kimi-k2.7-code-highspeed"):
+        for model in ("kimi-k3", "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed",
+                      "kimi-k2.6", "kimi-k2.7-code", "kimi-k2.7-code-highspeed"):
             planner = ApiPlanner(parse_backend("moonshot/" + model), env={"MOONSHOT_API_KEY": "test"}, max_tokens=900)
             payload = planner.payload([])
             self.assertEqual(payload["max_tokens"], 900)
             self.assertEqual(payload["response_format"], {"type": "json_object"})
             self.assertNotIn("temperature", payload)
-            if model == "kimi-k3":
+            if model.startswith("kimi-k3"):
                 self.assertEqual(payload["reasoning_effort"], "low")
                 self.assertNotIn("thinking", payload)
             elif model == "kimi-k2.6":
@@ -128,6 +134,22 @@ class BackendContracts(unittest.TestCase):
             else:
                 self.assertNotIn("thinking", payload)
                 self.assertNotIn("reasoning_effort", payload)
+
+    def test_mistral_large_4_handles_chunked_decisions_with_bounded_reasoning(self):
+        body = {"choices": [{"finish_reason": "stop", "message": {"content": [
+            {"type": "thinking", "thinking": [{"type": "text", "text": "internal-marker"}]},
+            {"type": "text", "text": decision("observe")}]}}]}
+        env = {"MISTRAL_API_KEY": "test"}
+        planner = ApiPlanner(parse_backend("mistral/mistral-large"), env=env)
+        with patch("llm_backends.urllib.request.build_opener") as opener:
+            opener.return_value.open.return_value = io.BytesIO(json.dumps(body).encode())
+            reply = planner.complete([])
+            payload = json.loads(opener.return_value.open.call_args.args[0].data)
+        self.assertEqual(payload["reasoning_effort"], "low")
+        self.assertEqual(parse_decision(reply.text, {"observe"})[1], "observe")
+        self.assertNotIn("internal-marker", reply.text)
+        small = ApiPlanner(parse_backend("mistral/mistral-small-latest"), env=env)
+        self.assertNotIn("reasoning_effort", small.payload([]))
 
     def test_api_preserves_reasoning_and_never_retries(self):
         planner = ApiPlanner(parse_backend("moonshot/kimi-k3"), env={"MOONSHOT_API_KEY": "private"})
@@ -167,6 +189,28 @@ class BackendContracts(unittest.TestCase):
         usage = normalized_usage({"prompt_tokens": 100, "completion_tokens": 12,
                                   "prompt_tokens_details": {"cached_tokens": 80}})
         self.assertEqual(usage, {"input_tokens": 20, "output_tokens": 12, "cache_read_input_tokens": 80})
+
+    def test_deepseek_rejects_interrupted_or_non_decision_answers(self):
+        planner = ApiPlanner(parse_backend("deepseek/deepseek-v4-pro"),
+                             env={"DEEPSEEK_API_KEY": "private", "DEEPSEEK_BASE_URL": "https://example.invalid/v1/"})
+        for reason in ("aborted", "insufficient_system_resource", "length", "content_filter", "tool_calls", None):
+            with self.subTest(reason=reason), patch("llm_backends.urllib.request.build_opener") as opener:
+                body = {"choices": [{"finish_reason": reason, "message": {"content": decision("observe")}}]}
+                opener.return_value.open.return_value = io.BytesIO(json.dumps(body).encode())
+                with self.assertRaises(BackendError):
+                    planner.complete([])
+                opener.return_value.open.assert_called_once()
+                request = opener.return_value.open.call_args.args[0]
+                self.assertEqual(request.full_url, "https://example.invalid/v1/chat/completions")
+
+    def test_provider_process_only_receives_its_own_direct_api_key(self):
+        env = {"DEEPSEEK_API_KEY": "fixture-only", "MOONSHOT_API_KEY": "unrelated"}
+        with tempfile.TemporaryDirectory() as folder, patch("llm_backends.subprocess.Popen") as popen:
+            spawn_provider(str(Path(folder) / "mcp.json"), "deepseek/deepseek-flash", "persona", folder, env=env)
+            self.assertNotIn("fixture-only", str(popen.call_args.args))
+            self.assertEqual(popen.call_args.kwargs["env"]["DEEPSEEK_API_KEY"], "fixture-only")
+            self.assertNotIn("MOONSHOT_API_KEY", popen.call_args.kwargs["env"])
+            self.assertEqual(env["MOONSHOT_API_KEY"], "unrelated")
 
     def test_spawn_contract_passes_persona_outside_command_line(self):
         with tempfile.TemporaryDirectory() as folder, patch("llm_backends.validate_backend"), \
@@ -320,6 +364,39 @@ class WorkerContracts(unittest.IsolatedAsyncioTestCase):
         worker = DecisionWorker("moonshot/kimi-k3", planner, tools, "Survive.", emit_fn=events.append, **kwargs)
         return worker, tools, events
 
+    async def test_deepseek_plans_one_local_tool_at_a_time_and_tracks_cache(self):
+        for model in ("deepseek-flash", "deepseek-v4-pro"):
+            backend = parse_backend("deepseek/" + model)
+            planner = ApiPlanner(backend, env={"DEEPSEEK_API_KEY": "fixture-only"}, max_tokens=740)
+            tools, events = FakeTools(), []
+            worker = DecisionWorker(backend.selector, planner, tools, "Survive.", emit_fn=events.append)
+            with self.subTest(model=model), patch("llm_backends.urllib.request.build_opener") as opener:
+                responses = [{"choices": [{"finish_reason": "stop", "message": {"content": text}}],
+                              "usage": {"prompt_tokens": 200, "prompt_cache_hit_tokens": 150,
+                                        "prompt_cache_miss_tokens": 50, "completion_tokens": 10}}
+                             for text in (decision("observe"), decision("eat", classname="Apple"), decision())]
+                send = opener.return_value.open
+                send.side_effect = [io.BytesIO(json.dumps(body).encode()) for body in responses]
+                result = await worker.turn("Hungry.")
+                self.assertEqual(result["subtype"], "success")
+                self.assertEqual(result["billing"], "provider-api")
+                self.assertEqual(result["usage"], {"input_tokens": 150, "cache_read_input_tokens": 450,
+                                                  "output_tokens": 30})
+                self.assertEqual(tools.calls, [("observe", {}), ("eat", {"classname": "Apple"})])
+                self.assertEqual(send.call_count, 3)
+                request = send.call_args_list[1].args[0]
+                self.assertEqual(request.full_url, "https://api.deepseek.com/chat/completions")
+                self.assertEqual(request.get_header("Authorization"), "Bearer fixture-only")
+                payload = json.loads(request.data)
+                self.assertEqual(payload["model"], model)
+                self.assertEqual(payload["max_tokens"], 740)
+                self.assertFalse(payload["stream"])
+                self.assertEqual(payload["thinking"], {"type": "disabled"})
+                self.assertEqual(payload["response_format"], {"type": "json_object"})
+                self.assertIn("JSON", payload["messages"][0]["content"])
+                self.assertIn("Inventory: Apple", payload["messages"][-1]["content"])
+                self.assertNotIn("fixture-only", json.dumps(events))
+
     async def test_observe_then_eat_uses_real_result_and_emits_runner_protocol(self):
         planner = FakePlanner(decision("observe"), decision("eat", classname="Apple"), decision())
         worker, tools, events = self.worker(planner)
@@ -335,6 +412,26 @@ class WorkerContracts(unittest.IsolatedAsyncioTestCase):
         replies = [e["message"]["content"][0] for e in events if e["type"] == "user"]
         self.assertEqual(uses[0]["name"], "mcp__dayz__observe")
         self.assertEqual(uses[0]["id"], replies[0]["tool_use_id"])
+
+    async def test_local_survival_does_not_buy_a_redundant_followup(self):
+        for reply, count in (({"status": "started", "needs_llm": False}, 1),
+                             ({"status": "running", "needs_llm": False}, 1),
+                             ({"status": "idle", "wait_for_digestion": True, "needs_llm": False}, 1),
+                             ({"status": "handoff", "needs_llm": True}, 2),
+                             ({"status": "idle", "needs_llm": False}, 2)):
+            with self.subTest(reply=reply):
+                planner = FakePlanner(decision("survival_tick"), decision())
+                worker, tools, events = self.worker(planner)
+                worker.allowed.add("survival_tick")
+
+                async def tick(name, arguments):
+                    return json.dumps(reply), False
+
+                tools.call = tick
+                result = await worker.turn("Check supplies.")
+                self.assertEqual(result["subtype"], "success")
+                self.assertEqual(len(planner.calls), count)
+                self.assertTrue(any(event["type"] == "user" for event in events))
 
     async def test_invalid_plan_never_reaches_game_and_cools_down(self):
         planner = FakePlanner(decision("Bash", command="bad"))
@@ -394,14 +491,15 @@ class WorkerContracts(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             server = root / "fake_server.py"
-            server.write_text('from mcp.server.fastmcp import FastMCP\nmcp = FastMCP("fake")\n'
+            server.write_text('import os\nassert "DEEPSEEK_API_KEY" not in os.environ\n'
+                              'from mcp.server.fastmcp import FastMCP\nmcp = FastMCP("fake")\n'
                               '@mcp.tool()\ndef echo(value: str) -> str:\n    return "mock:" + value\n'
                               'mcp.run()\n', encoding="utf-8")
             config = root / "mcp.json"
             config.write_text(json.dumps({"mcpServers": {
                 "dayz": {"command": sys.executable, "args": [str(server)]},
                 "ignored": {"command": "MUST_NOT_BE_STARTED"}}}), encoding="utf-8")
-            with patch.dict(os.environ, {"ISU_LLM_ALLOWED_TOOLS": "echo"}):
+            with patch.dict(os.environ, {"ISU_LLM_ALLOWED_TOOLS": "echo", "DEEPSEEK_API_KEY": "fixture-only"}):
                 async with DayzTools(str(config), folder, timeout=15) as tools:
                     self.assertEqual([t["name"] for t in tools.catalog], ["echo"])
                     self.assertEqual(await tools.call("echo", {"value": "offline"}), ("mock:offline", False))

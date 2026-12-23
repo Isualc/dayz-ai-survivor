@@ -19,7 +19,7 @@ import time
 import uuid
 
 from llm_backends import (API_DEFAULTS, ApiPlanner, BackendError, CliPlanner,
-                          DECISION_RULES, Completion, parse_decision, validate_backend)
+                          DECISION_RULES, Completion, parse_decision, planner_env, validate_backend)
 
 
 def emit(event: dict) -> None:
@@ -126,8 +126,9 @@ class DayzTools:
             config = json.loads(Path(self.config_file).read_text(encoding="utf-8"))
             dayz = config["mcpServers"]["dayz"]
             # Only this named server is read. Global CLI servers are irrelevant.
+            server_env = planner_env({**os.environ, **dayz.get("env", {})})
             server = StdioServerParameters(command=dayz["command"], args=dayz.get("args", []),
-                                           env={**os.environ, **dayz.get("env", {})}, cwd=self.home)
+                                           env=server_env, cwd=self.home)
             streams = await self.stack.enter_async_context(stdio_client(server, errlog=sys.stderr))
             self.session = await self.stack.enter_async_context(ClientSession(
                 streams[0], streams[1], read_timeout_seconds=timedelta(seconds=self.timeout)))
@@ -200,6 +201,17 @@ def repeat_guard(name: str, history: list) -> str:
     if result_a == result_b:
         return f"{name} returned the same result twice; the action changes nothing - choose something else."
     return ""
+
+
+def _survival_in_progress(result: str) -> bool:
+    """Only yield the turn when the local controller has taken responsibility."""
+    try:
+        step = json.loads(result)
+    except ValueError:
+        return False
+    return (isinstance(step, dict) and step.get("needs_llm") is False
+            and (step.get("status") in ("started", "running")
+                 or step.get("wait_for_digestion") is True))
 
 
 class DecisionWorker:
@@ -292,6 +304,10 @@ class DecisionWorker:
                 self.emit({"type": "user", "message": {"role": "user", "content": [
                     {"type": "tool_result", "tool_use_id": tool_id, "content": result, "is_error": failed}]}})
                 current.append({"role": "user", "content": json.dumps({"tool": name, "is_error": failed, "result": result}, ensure_ascii=False)})
+                # The runner checks actual progress between turns. Don't pay
+                # for a second answer or overwrite a just-issued local action.
+                if name == "survival_tick" and not failed and _survival_in_progress(result):
+                    break
                 if self.has_pending():
                     break
             else:
@@ -315,7 +331,7 @@ class DecisionWorker:
         result_event = {"type": "result", "subtype": subtype, "is_error": subtype != "success",
                         "duration_ms": int((time.monotonic() - started) * 1000),
                         "num_turns": steps, "usage": totals, "cost_known": False,
-                        "billing": "provider-api" if self.model.split("/")[0] in API_DEFAULTS else "cli-account"}
+                        "billing": "provider-api" if self.model.partition("/")[0].lower() in API_DEFAULTS else "cli-account"}
         if error:
             result_event["errors"] = [error]
         self.emit(result_event)

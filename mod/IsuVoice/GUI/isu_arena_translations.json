@@ -1,39 +1,47 @@
 {
   "Subtitle": [
-    "Your survivors. Their models. One fight to stay alive.",
-    "Deine Überlebenden. Ihre Modelle. Ein gemeinsamer Überlebenskampf."
+    "Arena setup",
+    "Arena einrichten"
   ],
   "StatusText": [
     "Ready",
     "Bereit"
   ],
   "GrpRoster": [
-    "01 / YOUR SURVIVORS",
-    "01 / DEINE GRUPPE"
+    "01   SURVIVORS",
+    "01   GRUPPE"
   ],
   "RosterNote": [
-    "Every field belongs to its survivor. Scroll to see the rest of your group.",
-    "Alle Einstellungen direkt beim Überlebenden. Für weitere Mitglieder nach unten scrollen."
+    "Switching AI off keeps the current settings.",
+    "Beim Ausschalten der KI bleiben die Einstellungen erhalten."
   ],
   "BtnAddNpc": [
     "+ ADD SURVIVOR",
-    "+ HINZUFÜGEN"
+    "+ NPC HINZUFÜGEN"
+  ],
+  "SoloAccessLabel": [
+    "MODEL ACCESS",
+    "MODELLZUGANG"
+  ],
+  "SoloRoutineLabel": [
+    "LOCAL SURVIVAL",
+    "LOKALE VERSORGUNG"
   ],
   "GrpRound": [
-    "02 / SESSION",
-    "02 / SPIELRUNDE"
+    "02   SESSION",
+    "02   SPIELRUNDE"
   ],
   "GrpBehavior": [
-    "03 / BEHAVIOUR",
-    "03 / VERHALTEN"
+    "03   BEHAVIOUR",
+    "03   VERHALTEN"
   ],
   "GrpControls": [
-    "04 / CONTROLS",
-    "04 / STEUERUNG"
+    "04   CONTROLS",
+    "04   STEUERUNG"
   ],
   "GrpAudio": [
-    "05 / AUDIO & DISPLAY",
-    "05 / AUDIO & ANZEIGE"
+    "05   AUDIO & DISPLAY",
+    "05   AUDIO & ANZEIGE"
   ],
   "LblMode": [
     "Game mode",
@@ -44,24 +52,24 @@
     "Startposition"
   ],
   "LblCamp": [
-    "Camp / click to use your position",
-    "Lager / Klick: aktuelle Position"
+    "Set camp at your position",
+    "Lager auf eigene Position setzen"
   ],
   "LblMission": [
     "Mission",
     "Mission"
   ],
   "LblIdle": [
-    "Time between model decisions",
-    "Pause zwischen Modellentscheidungen"
+    "Routine check interval",
+    "Abstand der Routineprüfungen"
   ],
   "LblTurns": [
-    "Decisions per round",
-    "Entscheidungen pro Runde"
+    "Decision limit per turn",
+    "Entscheidungen pro Zug"
   ],
   "LblPatrol": [
-    "Ambient patrols / applies after server restart",
-    "Umgebungspatrouillen / ab Serverneustart"
+    "Patrols after server restart",
+    "Patrouillen ab Serverneustart"
   ],
   "LblOrch": [
     "Group coordination",
@@ -96,16 +104,16 @@
     "Gruppenanzeige (HUD)"
   ],
   "LblNpcTts": [
-    "Developer mode / NPC radio voices",
-    "Entwicklermodus / NPC-Funkstimmen"
+    "NPC radio voices",
+    "NPC-Funkstimmen"
   ],
   "ModeNote": [
     "Work together and survive as a team.",
     "Zusammenarbeiten und als Team überleben."
   ],
   "OrchNote": [
-    "Shared goals, independent decisions.",
-    "Gemeinsame Ziele, eigenständige Entscheidungen."
+    "When enabled, the group shares reports.",
+    "Bei aktiver Koordination teilt die Gruppe Meldungen."
   ],
   "ControlsNote": [
     "Click a key to change its assignment.",
@@ -123,13 +131,17 @@
     "No cost recorded yet",
     "Noch keine Kosten erfasst"
   ],
+  "ActiveLabel": [
+    "ACTIVE SURVIVORS",
+    "AKTIVE NPCs"
+  ],
   "BtnStop": [
     "STOP",
     "STOPP"
   ],
   "HintLine1": [
-    "Insert: close menu     /     Right-click camp: reset position     /     Your choices stay selected during this game session.",
-    "Einfg: Menü schließen     /     Rechtsklick auf Lager: Position zurücksetzen     /     Die Auswahl bleibt in dieser Spielsitzung erhalten."
+    "Insert closes the menu     /     Right-click camp to reset it     /     Your settings stay selected during this session.",
+    "Einfg schließt das Menü     /     Rechtsklick auf das Lager setzt es zurück     /     Die Auswahl bleibt in dieser Sitzung erhalten."
   ],
   "RowLblActive": [
     "AI",
@@ -160,8 +172,8 @@
     "STIMME"
   ],
   "RowLblLang": [
-    "SPEECH LANGUAGE",
-    "AUSGABESPRACHE"
+    "LANGUAGE",
+    "SPRACHE"
   ],
   "RowLblLive": [
     "STATUS",

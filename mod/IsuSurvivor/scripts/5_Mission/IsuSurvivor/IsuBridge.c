@@ -43,6 +43,7 @@ class IsuBridge
 	private string m_CmdFile;
 
 	private eAIBase m_Npc;
+	private ref IsuMetabolism m_Metabolism = new IsuMetabolism();
 
 	private int m_Seq;
 	private int m_ChatSeq;
@@ -224,11 +225,12 @@ class IsuBridge
 
 		GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).CallLater(Tick, 1000, true);
 
-		Print("[IsuSurvivor] bridge v0.14-sessionfix slot '" + id + "' started");
+		Print("[IsuSurvivor] bridge v0.13.0 slot '" + id + "' started");
 	}
 
 	void Tick()
 	{
+		m_Metabolism.Update(m_Npc);
 		ReadCommands();
 		ReadIntent();
 		AutoFollowDriver();
@@ -349,8 +351,14 @@ class IsuBridge
 		if (leader && leader.GetIdentity())
 			return;
 
-		// Kein menschlicher Leader mehr: ein Spiel-seitiges "Entlassen" hat
-		// das Folgen beendet, ohne dass unser stop_follow lief - Flag syncen
+		// CmdFollow kann auch einem registrierten Kameraden folgen.
+		// Sein Gruppenmitglied bleibt im Folgeauftrag und aendert nicht
+		// die Fraktion des Gruppenleiters.
+		eAIBase mateLeader = eAIBase.Cast(leader);
+		if (m_Following && mateLeader && mateLeader != m_Npc && mateLeader.IsAlive() && IsuAgentRegistry.IsAgent(mateLeader))
+			return;
+
+		// Spiel-seitiges "Entlassen" ohne stop_follow.
 		if (m_Following && !m_Npc.IsInTransport())
 			m_Following = false;
 
@@ -451,6 +459,17 @@ class IsuBridge
 			return;
 		}
 
+		// Die Entscheidung der Routine kann von einem neueren Auftrag ueberholt
+		// worden sein. Erst den zuletzt gelesenen Slot vergleichen, nichts abbrechen.
+		if (cmd.expected_id != "" && (cmd.expected_id != m_CmdId || m_CmdStatus == "running"))
+		{
+			m_SideCmdId = cmd.id;
+			m_SideCmdAction = cmd.action;
+			m_SideCmdStatus = "failed";
+			m_SideCmdDetail = "Auftrag geaendert";
+			return;
+		}
+
 		// Sofort-Aktionen (say/intent/ping/bubble/say_voice) verdraengen keinen laufenden Befehl
 		// mehr: 35 Verdraengungen in der Session vom 24.10.2026, meist Reise-
 		// Segmente und Pickups (der Reise-Thread wartete danach bis 60 s auf eine
@@ -458,6 +477,15 @@ class IsuBridge
 		if (m_CmdStatus == "running" && IsSideAction(cmd.action))
 		{
 			DispatchSide(cmd);
+			return;
+		}
+		// Automatische Abgabe darf einen gerade begonnenen Marsch nicht abbrechen.
+		if (m_CmdStatus == "running" && cmd.action == "share_supply")
+		{
+			m_SideCmdId = cmd.id;
+			m_SideCmdAction = cmd.action;
+			m_SideCmdStatus = "failed";
+			m_SideCmdDetail = "Hauptbefehl laeuft noch";
 			return;
 		}
 
@@ -557,6 +585,10 @@ class IsuBridge
 				CmdConsume(true, cmd.text);
 				break;
 
+			case "share_supply":
+				CmdShareSupply(cmd);
+				break;
+
 			case "equip_best":
 				CmdEquipBest();
 				break;
@@ -630,6 +662,10 @@ class IsuBridge
 				CmdGiveItem(cmd);
 				break;
 
+			case "restore_vitals":
+				CmdRestoreVitals(cmd);
+				break;
+
 			case "give_wear":
 				CmdGiveWear(cmd);
 				break;
@@ -663,7 +699,7 @@ class IsuBridge
 				break;
 
 			case "fill_container":
-				CmdFillContainer();
+				CmdFillContainer(cmd);
 				break;
 
 			case "consume_item":
@@ -873,6 +909,7 @@ class IsuBridge
 		// (br==0 = coop). Kein globaler Schalter -> keine Cross-Contamination,
 		// kein Server-Neustart zum Umschalten noetig.
 		IsuAgentRegistry.SetBrMode(ai, cmd.br == "1");
+		m_Metabolism.StartFresh(ai);
 		m_CmdStatus = "done";
 	}
 
@@ -883,6 +920,7 @@ class IsuBridge
 	// Nahkampf-Lock noch am alten Koerper geloest wird.
 	private void ResetBodyState()
 	{
+		m_Metabolism.Reset();
 		ReleaseMeleeLock();
 		m_Following = false;
 		m_Slinged = false;
@@ -1874,7 +1912,7 @@ class IsuBridge
 			if (corpsesOnly)
 				m_CmdDetail = "keine Leiche in 50 m (kind=corpse in der Umgebung)";
 			else
-				m_CmdDetail = "nichts Lootbares mit Inhalt in 50 m (Leichen/Rucksaecke/Kisten)";
+				m_CmdDetail = "nichts Lootbares mit Inhalt in 50 m (Leichen/Rucksaecke/Kisten). Zelte wurden nicht geprueft.";
 			return;
 		}
 
@@ -1943,6 +1981,19 @@ class IsuBridge
 		m_CmdDetail = taken.ToString() + " Item(s) uebernommen";
 	}
 
+	private bool IsuUsableDepot(EntityAI target)
+	{
+		// Even an invisible empty Fireplace exposes Cargo. Supplies stored
+		// there disappear from view or are destroyed when someone lights it.
+		if (!target || target.GetHierarchyParent() || FireplaceBase.Cast(target))
+			return false;
+		TentBase tent = TentBase.Cast(target);
+		if (!tent)
+			return true;
+		string status = tent.IsuTentState();
+		return status == "open" || status == "shelter";
+	}
+
 	// store_container: Gegenstueck zu loot. Items aus dem NPC-Inventar IN einen
 	// nahen Container (Zelt/Kiste/Fass/Rucksack am Boden) legen. Genau das fehlte -
 	// bisher konnten die Agenten nur nehmen oder auf den BODEN werfen (drop), nicht
@@ -1966,7 +2017,7 @@ class IsuBridge
 				continue;
 			// Eigenstaendiger Container am Boden MIT Cargo-Bereich (Zelt, Kiste,
 			// Fass, Rucksack am Boden) - keine getragenen, keine Waffen ohne Cargo.
-			if (cont.GetHierarchyParent() || !cont.GetInventory() || !cont.GetInventory().GetCargo())
+			if (cont.GetHierarchyParent() || !cont.GetInventory() || !cont.GetInventory().GetCargo() || !IsuUsableDepot(cont))
 				continue;
 
 			float dist = vector.Distance(m_Npc.GetPosition(), cont.GetPosition());
@@ -1988,7 +2039,7 @@ class IsuBridge
 		if (!target)
 		{
 			m_CmdStatus = "failed";
-			m_CmdDetail = "kein Container mit Stauraum in 50 m (Zelt/Kiste/Fass am Boden)";
+			m_CmdDetail = "kein Container mit Stauraum in 50 m zugaenglich (Zelte nur aufgebaut und offen)";
 			return;
 		}
 
@@ -2013,6 +2064,15 @@ class IsuBridge
 		{
 			m_CmdStatus = "failed";
 			m_CmdDetail = "Container verschwunden";
+			return;
+		}
+
+		if (!IsuUsableDepot(m_CorpseTarget))
+		{
+			m_CmdStatus = "failed";
+			m_CmdDetail = "Zelt nicht mehr zugaenglich. Zustand neu pruefen.";
+			m_CorpseTarget = null;
+			m_StoreFilter = "";
 			return;
 		}
 
@@ -2061,20 +2121,7 @@ class IsuBridge
 			m_CmdStatus = "failed";
 			if (full > 0)
 			{
-				// "voll" vs. "nicht bereit" unterscheiden: ein FRISCH gestelltes,
-				// noch nicht fertig aufgebautes Zelt gibt seinen Cargo erst beim
-				// ersten Oeffnen frei - dann schlaegt TakeEntityToInventory fehl,
-				// OBWOHL nichts drin ist. Das pauschale "Container voll" fuehrte
-				// die Agenten zur Fehldiagnose "Zelt-Bug". GetItemCount==0 heisst:
-				// leer, aber hat trotzdem nichts angenommen -> nicht voll.
-				int cargoCount = -1;
-				if (storeTarget != null && storeTarget.GetInventory() != null && storeTarget.GetInventory().GetCargo() != null)
-					cargoCount = storeTarget.GetInventory().GetCargo().GetItemCount();
-
-				if (cargoCount == 0)
-					m_CmdDetail = "Container " + storeType + " nahm nichts an, ist aber leer - das Zelt ist evtl. noch nicht fertig aufgebaut. Kurz warten oder das Zelt einmal oeffnen, dann erneut versuchen (kein Bug).";
-				else
-					m_CmdDetail = "Container " + storeType + " voll (" + cargoCount.ToString() + " drin) - " + full.ToString() + " Item(s) passten nicht rein";
+				m_CmdDetail = "Container " + storeType + " nahm " + full.ToString() + " Item(s) nicht an. Inhalt und Ursache unbekannt.";
 			}
 			else
 				m_CmdDetail = "nichts Loses zum Verstauen im Inventar (nur Getragenes/Waffe)";
@@ -2116,13 +2163,16 @@ class IsuBridge
 		return false;
 	}
 
-	// Getraenkedosen (SodaCan_ColorBase) zaehlen als Getraenk, sind aber kein
-	// IsLiquidContainer - gleiche Logik wie Expansions ExpansionIsLiquidItem().
+	// Ayran und Lassi sind wie Soda direkt trinkbare Edible_Base-Items.
+	// AyranBottle ist dagegen eine wiederbefuellbare Flasche.
+	private bool IsPackagedDrink(Edible_Base edible)
+	{
+		return edible.IsKindOf("SodaCan_ColorBase") || edible.IsKindOf("Lassi_ColorBase") || edible.GetType() == "Ayran";
+	}
+
 	private bool IsDrinkItem(Edible_Base edible)
 	{
-		if (edible.IsLiquidContainer())
-			return true;
-		return edible.IsKindOf("SodaCan_ColorBase");
+		return edible.IsLiquidContainer() || IsPackagedDrink(edible);
 	}
 
 	private bool IsMedicalItem(ItemBase item)
@@ -2137,7 +2187,7 @@ class IsuBridge
 			return false;
 		if (edible.GetTemperature() > PlayerConstants.CONSUMPTION_DAMAGE_TEMP_THRESHOLD)
 			return false;
-		if (edible.IsKindOf("SodaCan_ColorBase"))
+		if (IsPackagedDrink(edible))
 			return true;
 		int drinkType = edible.GetLiquidType();
 		return drinkType == LIQUID_WATER || drinkType == LIQUID_CLEANWATER;
@@ -2150,6 +2200,9 @@ class IsuBridge
 		if (edible.FilterAgents(edible.GetAgents()) != 0 || edible.GetTemperature() > PlayerConstants.CONSUMPTION_DAMAGE_TEMP_THRESHOLD)
 			return false;
 		if (edible.IsKindOf("HumanSteakMeat") || edible.IsKindOf("Guts"))
+			return false;
+		// Vanilla fuegt erst beim Oeffnen FOOD_POISON hinzu.
+		if (edible.IsKindOf("UnknownFoodCan") || edible.IsKindOf("UnknownFoodCan_Opened"))
 			return false;
 		if (edible.GetFoodStage())
 		{
@@ -2176,6 +2229,244 @@ class IsuBridge
 		if (type.Contains("_Opened"))
 			return false;
 		return GetGame().ConfigIsExisting("CfgVehicles " + type + "_Opened");
+	}
+
+	// Nur bekannte, direkt verzehrbare Klassen. Geschlossene Dosen haben
+	// teils absichtlich quantity=0. Keine Namensmuster fuer Mod-Items.
+	private static ref array<string> s_SingleUseSupplies = {
+		"SodaCan_Cola", "SodaCan_Fronta", "SodaCan_Kvass", "SodaCan_Pipsi",
+		"SodaCan_Spite", "SodaCan_Takola", "SodaCan_ZumZam",
+		"Ayran", "Lassi_Mango", "Lassi_Masala", "Lassi_Mint",
+		"BakedBeansCan_Opened", "BrisketSpread_Opened", "CatFoodCan_Opened",
+		"CrabCan_Opened", "DogFoodCan_Opened", "HalvaCan_Opened", "Lunchmeat_Opened",
+		"Pajka_Opened", "Pate_Opened", "PeachesCan_Opened", "PorkCan_Opened",
+		"SardinesCan_Opened", "SarmaCan_Opened", "SpaghettiCan_Opened",
+		"TacticalBaconCan_Opened", "TunaCan_Opened", "Achar", "BoxCerealCrunchin",
+		"Chips", "Crackers", "Figs", "Honey", "Marmalade", "PowderedMilk",
+		"Rice", "SaltyMix", "SaltySticks", "SpicyCrackers", "Zagorky",
+		"ZagorkyPeanuts", "ZagorkyChocolate", "Candycane_Green", "Candycane_Red",
+		"Candycane_RedGreen", "Candycane_Yellow", "Apple", "Banana", "Kiwi",
+		"Orange", "Pear", "Plum", "Tomato", "Potato", "Zucchini", "SlicedPumpkin",
+		"GreenBellPepper", "AgaricusMushroom", "AuriculariaMushroom", "BoletusMushroom",
+		"LactariusMushroom", "MacrolepiotaMushroom", "PleurotusMushroom"
+	};
+
+	private static ref array<string> s_CookedSupplies = {
+		"BearSteakMeat", "BoarSteakMeat", "CarpFilletMeat", "ChickenBreastMeat",
+		"CowSteakMeat", "DeerSteakMeat", "FoxSteakMeat", "GoatSteakMeat", "Lard",
+		"MackerelFilletMeat", "MouflonSteakMeat", "PigSteakMeat", "RabbitLegMeat",
+		"ReindeerSteakMeat", "SheepSteakMeat", "WolfSteakMeat", "Bitterlings",
+		"RoundGoby", "Sardines", "Shrimp"
+	};
+
+	private bool IsSingleUseSupply(string type)
+	{
+		return s_SingleUseSupplies.Find(type) >= 0 || s_CookedSupplies.Find(type) >= 0;
+	}
+
+	// Edible_Base.Consume zieht mit AddQuantity(-amount, false, false) ab.
+	// Der normale Abschluss ActionConsume.OnEndServer fehlt bei NPCs.
+	// Nur bei exakt null die Vanilla-Regel erneut anwenden, nie erzwingen.
+	private void FinishConsumedSupply(Edible_Base used)
+	{
+		if (!used || used.IsSetForDeletion() || used.GetHierarchyRootPlayer() != m_Npc)
+			return;
+		if (!used.HasQuantity() || used.GetQuantity() != 0 || used.GetQuantityMin() != 0)
+			return;
+		if (used.IsLiquidContainer() || Bottle_Base.Cast(used) || IsSealedCan(used))
+			return;
+		if (!IsSingleUseSupply(used.GetType()) || !used.ConfigGetBool("varQuantityDestroyOnMin"))
+			return;
+		if (used.GetInventory() && CountContents(used) == 0)
+			used.SetQuantity(0);
+	}
+
+	// Keine Spieler- oder Namenssuche ausserhalb der registrierten eAI.
+	// Der Sensor und die eigentliche Uebergabe verwenden dieselben Grenzen.
+	private bool IsSupplyAlly(eAIBase other)
+	{
+		if (!IsuAgentRegistry.IsAgent(m_Npc) || !IsuAgentRegistry.IsAgent(other) || other == m_Npc)
+			return false;
+		if (IsuAgentRegistry.IsBrMode(m_Npc) || IsuAgentRegistry.IsBrMode(other))
+			return false;
+		if (!m_Npc.IsAlive() || !other.IsAlive() || m_Npc.IsUnconscious() || other.IsUnconscious())
+			return false;
+		if (m_Npc.GetIdentity() || other.GetIdentity() || vector.Distance(m_Npc.GetPosition(), other.GetPosition()) > 12.0)
+			return false;
+		eAIGroup ownGroup = m_Npc.GetGroup();
+		eAIGroup otherGroup = other.GetGroup();
+		if (!ownGroup || !otherGroup)
+			return false;
+		if (ownGroup == otherGroup)
+			return true;
+		eAIFaction ownFaction = ownGroup.GetFaction();
+		eAIFaction otherFaction = otherGroup.GetFaction();
+		if (!ownFaction || !otherFaction)
+			return false;
+		return ownFaction.IsFriendly(otherFaction) && otherFaction.IsFriendly(ownFaction);
+	}
+
+	private bool IsSupplyBottle(string type)
+	{
+		return type == "WaterBottle" || type == "Canteen" || type == "AyranBottle";
+	}
+
+	private bool IsReadySupply(Edible_Base edible)
+	{
+		if (!edible || edible.IsSetForDeletion() || edible.GetQuantity() <= 0 || !edible.CanBeConsumed())
+			return false;
+		if (IsSealedCan(edible) || IsMedicalItem(edible))
+			return false;
+		if (IsDrinkItem(edible))
+			return IsSafeDrink(edible);
+		string type = edible.GetType();
+		if (s_CookedSupplies.Find(type) >= 0)
+		{
+			if (!edible.GetFoodStage())
+				return false;
+			int stage = edible.GetFoodStageType();
+			if (stage != FoodStageType.BAKED && stage != FoodStageType.BOILED && stage != FoodStageType.DRIED)
+				return false;
+		}
+		else if (s_SingleUseSupplies.Find(type) < 0)
+		{
+			return false;
+		}
+		return IsSafeFood(edible);
+	}
+
+	private void SupplyNeeds(eAIBase ally, out bool food, out bool drink)
+	{
+		food = ally.GetStatEnergy().Get() < 2500;
+		drink = ally.GetStatWater().Get() < 2200;
+		if (!food && !drink)
+			return;
+		float waterStock = 0;
+		array<EntityAI> supplies = new array<EntityAI>();
+		ally.GetInventory().EnumerateInventory(InventoryTraversalType.PREORDER, supplies);
+		foreach (EntityAI supply : supplies)
+		{
+			Edible_Base edible = Edible_Base.Cast(supply);
+			if (!IsReadySupply(edible))
+				continue;
+			if (IsDrinkItem(edible))
+			{
+				waterStock += edible.GetQuantity();
+				if (waterStock >= 500)
+					drink = false;
+			}
+			else if (edible.GetQuantity() >= 50)
+			{
+				food = false;
+			}
+			if (!food && !drink)
+				return;
+		}
+	}
+
+	// Die letzte nachfuellbare Flasche bleibt beim Besitzer, auch wenn
+	// dieser noch genug Limonade mitfuehrt.
+	private bool HasSpareBottle(array<EntityAI> items)
+	{
+		int bottles = 0;
+		foreach (EntityAI ent : items)
+		{
+			Bottle_Base bottle = Bottle_Base.Cast(ent);
+			if (!bottle || !IsSupplyBottle(bottle.GetType()) || bottle.IsSetForDeletion())
+				continue;
+			if (CanRefillWater(bottle) || IsSafeDrink(bottle))
+				bottles++;
+			if (bottles >= 2)
+				return true;
+		}
+		return false;
+	}
+
+	private bool IsShareableCargo(Edible_Base edible, bool spareBottle)
+	{
+		if (!IsReadySupply(edible) || edible.GetQuantity() < 50 || edible.GetHierarchyRootPlayer() != m_Npc)
+			return false;
+		if (!IsSingleUseSupply(edible.GetType()) && !(spareBottle && IsSupplyBottle(edible.GetType())))
+			return false;
+		InventoryLocation loc = new InventoryLocation();
+		if (!edible.GetInventory().GetCurrentInventoryLocation(loc) || loc.GetType() != InventoryLocationType.CARGO)
+			return false;
+		return CountContents(edible) == 0;
+	}
+
+	private void CmdShareSupply(IsuCommand cmd)
+	{
+		if (!NpcReady())
+			return;
+		m_CmdStatus = "failed";
+		if (cmd.target == "" || cmd.text == "" || (cmd.item != "food" && cmd.item != "drink"))
+		{
+			m_CmdDetail = "share_supply braucht target, exakte Klasse und food/drink";
+			return;
+		}
+		eAIBase recipient = IsuAgentRegistry.FindByName(cmd.target);
+		if (!IsSupplyAlly(recipient))
+		{
+			m_CmdDetail = "kein verfuegbarer Verbuendeter in 12 m";
+			return;
+		}
+		bool liquid = cmd.item == "drink";
+		if ((liquid && m_Npc.GetStatWater().Get() < 2200) || (!liquid && m_Npc.GetStatEnergy().Get() < 2500))
+		{
+			m_CmdDetail = "eigene Versorgung hat Vorrang";
+			return;
+		}
+		bool needsFood;
+		bool needsDrink;
+		SupplyNeeds(recipient, needsFood, needsDrink);
+		if ((liquid && !needsDrink) || (!liquid && !needsFood))
+		{
+			m_CmdDetail = "bereits versorgt";
+			return;
+		}
+
+		array<EntityAI> items = new array<EntityAI>();
+		m_Npc.GetInventory().EnumerateInventory(InventoryTraversalType.PREORDER, items);
+		bool spareBottle = liquid && HasSpareBottle(items);
+		Edible_Base chosen = null;
+		float stock = 0;
+		float keep = 150;
+		if (liquid)
+			keep = 500;
+		foreach (EntityAI ent : items)
+		{
+			Edible_Base edible = Edible_Base.Cast(ent);
+			if (!IsReadySupply(edible) || IsDrinkItem(edible) != liquid)
+				continue;
+			stock += edible.GetQuantity();
+			if (edible.GetType() != cmd.text || !IsShareableCargo(edible, spareBottle))
+				continue;
+			if (!chosen || edible.GetQuantity() < chosen.GetQuantity())
+				chosen = edible;
+		}
+		if (!chosen || stock - chosen.GetQuantity() < keep)
+		{
+			m_CmdDetail = "keine sichere ueberschuessige Portion im Cargo";
+			return;
+		}
+
+		// Die Server-Warteschlange bestaetigt auch nicht ausgefuehrte
+		// Transfers. Direkt in einen freien Cargo-Platz des Empfaengers
+		// verschieben und den tatsaechlichen Besitzer kontrollieren.
+		float amount = chosen.GetQuantity();
+		InventoryLocation destination = new InventoryLocation();
+		if (!recipient.GetInventory().FindFreeLocationFor(chosen, FindInventoryLocationType.CARGO, destination))
+		{
+			m_CmdDetail = "kein freier Platz beim Empfaenger";
+			return;
+		}
+		if (!recipient.eAI_TakeItemToLocation(chosen, destination) || chosen.GetHierarchyRootPlayer() != recipient)
+		{
+			m_CmdDetail = "Uebergabe blockiert";
+			return;
+		}
+		m_CmdStatus = "done";
+		m_CmdDetail = cmd.text + " (" + amount.ToString() + ") an " + cmd.target + " uebergeben";
 	}
 
 	// Erstes offenes, konsumierbares Item der Kategorie; meldet nebenbei,
@@ -2254,6 +2545,8 @@ class IsuBridge
 			if (IsDrinkItem(edible) != liquid)
 				continue;
 			if (!IsSealedCan(edible))
+				continue;
+			if ((liquid && !IsSafeDrink(edible)) || (!liquid && !IsSafeFood(edible)))
 				continue;
 			if (filter != "" && edible.GetType().IndexOf(filter) == -1)
 				continue;
@@ -2369,6 +2662,7 @@ class IsuBridge
 		string type = best.GetType();
 		if (m_Npc.Consume(best, amount, EConsumeType.ITEM_SINGLE_TIME))
 		{
+			FinishConsumedSupply(best);
 			m_CmdStatus = "done";
 			m_CmdDetail = opened + type + " (" + amount.ToString() + ")";
 		}
@@ -3177,7 +3471,7 @@ class IsuBridge
 			ItemBase cont = ItemBase.Cast(obj);
 			if (!cont || cont == m_Npc)
 				continue;
-			if (cont.GetHierarchyParent() || !cont.GetInventory() || !cont.GetInventory().GetCargo())
+			if (cont.GetHierarchyParent() || !cont.GetInventory() || !cont.GetInventory().GetCargo() || !IsuUsableDepot(cont))
 				continue;
 			float dist = vector.Distance(m_Npc.GetPosition(), cont.GetPosition());
 			if (dist < nearest)
@@ -4093,6 +4387,9 @@ class IsuBridge
 			PlayerBase pb = PlayerBase.Cast(man);
 			if (!pb || !pb.GetIdentity())
 				continue;
+			// Mit aktiver admins.txt sehen nur Admins den Supervisor-Status, er enthält die Rundenkosten.
+			if (!IsuAdminList.CanSeeArenaStatus(pb.GetIdentity()))
+				continue;
 			GetGame().RPCSingleParam(pb, ISUSRV_RPC_ARENA_STATUS, data, true, pb.GetIdentity());
 		}
 	}
@@ -4209,6 +4506,15 @@ class IsuBridge
 				}
 			}
 
+			// Ein namentlich bekannter Kamerad ausser Reichweite ist kein
+			// Alias fuer den naechsten Spieler.
+			if (cmd.text != "" && IsuAgentRegistry.FindByName(cmd.text))
+			{
+				m_CmdStatus = "failed";
+				m_CmdDetail = "Kamerad " + cmd.text + " zum Folgen nicht erreichbar, erst regroup verwenden";
+				return;
+			}
+
 			// Kein exakter Namensmatch und kein Kamerad. Weicht der Funk-/Voice-
 			// Name vom DayZ-Profilnamen ab (z.B. "Isualc" im Voice vs. "Clausi"
 			// im Spiel), scheiterte follow hier. Ist genau EIN menschlicher
@@ -4303,6 +4609,64 @@ class IsuBridge
 		m_CmdDetail = "Ausstieg eingeleitet";
 	}
 
+	// Nur beim Fortsetzen einer Sitzung, nach dem Inventar. -1 = kein
+	// Messwert im Snapshot. PlayerStat.Set begrenzt auf die Engine-Grenzen.
+	private void CmdRestoreVitals(IsuCommand cmd)
+	{
+		if (!NpcReady())
+			return;
+		if (cmd.x >= 0)
+			m_Npc.GetStatWater().Set(cmd.x);
+		if (cmd.z >= 0)
+			m_Npc.GetStatEnergy().Set(cmd.z);
+		float restoredWater = m_Npc.GetStatWater().Get();
+		float restoredEnergy = m_Npc.GetStatEnergy().Get();
+		m_CmdStatus = "done";
+		m_CmdDetail = "Wasser " + restoredWater.ToString() + ", Energie " + restoredEnergy.ToString();
+	}
+
+	// Alte Befehle ohne restored_item behalten die Spawn-Defaults. Auch
+	// Bodenfunde aus dem Platz-Fallback behalten den Zustand des Originals.
+	private bool RestoreProvision(EntityAI created, IsuItemInfo saved)
+	{
+		// JsonSerializer kann ein leeres Objekt liefern, auch wenn
+		// restored_item fehlt. Dann sind die Nullen keine Messwerte!
+		if (!saved || saved.classname == "")
+			return true;
+		if (saved.classname != created.GetType())
+			return false;
+		Edible_Base edible = Edible_Base.Cast(created);
+		if (!edible || IsMedicalItem(edible))
+			return false;
+
+		if (edible.GetFoodStage() && saved.food_stage >= FoodStageType.RAW && saved.food_stage <= FoodStageType.ROTTEN)
+			edible.ChangeFoodStage(saved.food_stage);
+		if (edible.IsLiquidContainer() && saved.liquid_type >= 0)
+			edible.SetLiquidType(saved.liquid_type);
+		// 0 ist eine leere Flasche oder eine verschlossene Konserve.
+		// SetQuantity mit destroy_config=false verhindert das Löschen.
+		if (edible.HasQuantity() && saved.quantity >= 0)
+			edible.SetQuantity(saved.quantity, false);
+		if (saved.health >= 0)
+			edible.SetHealth("", "", saved.health);
+		if (edible.CanHaveTemperature() && saved.temperature > -274)
+			edible.SetTemperatureDirect(saved.temperature);
+		edible.SetFrozen(saved.frozen);
+		// Mengen- und Garstufenwechsel können die Maske zurücksetzen.
+		// Daher immer zuletzt den tatsächlichen Zustand wiederherstellen.
+		if (saved.agents >= 0)
+		{
+			edible.RemoveAllAgents();
+			edible.TransferAgents(saved.agents);
+		}
+		edible.SetSynchDirty();
+		// Keine ungenießbare Altware als sichere Neuware erzeugen, falls
+		// einer älteren Bridge die Ursache für den Warnwert fehlte.
+		if (IsDrinkItem(edible))
+			return saved.liquid_safe || !IsSafeDrink(edible);
+		return saved.food_safe || !IsSafeFood(edible);
+	}
+
 	// Item direkt ins Inventar erzeugen (Inventar-Wiederherstellung nach
 	// Respawn; die Steuerung liegt im Runner)
 	private void CmdGiveItem(IsuCommand cmd)
@@ -4317,7 +4681,21 @@ class IsuBridge
 			return;
 		}
 
+		// Alte Snapshots enthalten auch die verbrauchten Einwegartikel. Bei
+		// fehlender Messung sendet der Runner -1 oder kein restored_item.
+		IsuItemInfo savedSupply = cmd.restored_item;
+		if (savedSupply && savedSupply.classname == cmd.text && savedSupply.quantity == 0 && !savedSupply.is_sealed)
+		{
+			if (IsSingleUseSupply(cmd.text) && GetGame().ConfigGetInt("CfgVehicles " + cmd.text + " varQuantityDestroyOnMin") == 1)
+			{
+				m_CmdStatus = "done";
+				m_CmdDetail = "Verbrauchte Verpackung uebersprungen: " + cmd.text;
+				return;
+			}
+		}
+
 		EntityAI created = m_Npc.GetInventory().CreateInInventory(cmd.text);
+		bool onGround = false;
 		if (!created)
 		{
 			// Boden-Fallback (Schnittstelle C7): passt das Item nicht mehr ins
@@ -4326,23 +4704,31 @@ class IsuBridge
 			// run_agent zaehlt "am Boden: " separat und nennt es im Weckruf.
 			Object groundObj = GetGame().CreateObjectEx(cmd.text, m_Npc.GetPosition(), ECE_PLACE_ON_SURFACE);
 			ItemBase groundItem = ItemBase.Cast(groundObj);
-			if (groundItem)
+			if (!groundItem)
 			{
-				// wie drop: 4 h statt der kurzen Boden-Lifetime
-				groundItem.SetLifetime(14400);
-				m_CmdStatus = "done";
-				m_CmdDetail = "am Boden: " + cmd.text;
+				if (groundObj)
+					GetGame().ObjectDelete(groundObj);
+				m_CmdStatus = "failed";
+				m_CmdDetail = "kein Platz oder unbekannt: " + cmd.text;
 				return;
 			}
-			if (groundObj)
-				GetGame().ObjectDelete(groundObj);
+			groundItem.SetLifetime(14400);
+			created = groundItem;
+			onGround = true;
+		}
+
+		if (!RestoreProvision(created, cmd.restored_item))
+		{
+			GetGame().ObjectDelete(created);
 			m_CmdStatus = "failed";
-			m_CmdDetail = "kein Platz oder unbekannt: " + cmd.text;
+			m_CmdDetail = "Vorratszustand nicht rekonstruierbar: " + cmd.text;
 			return;
 		}
 
 		m_CmdStatus = "done";
 		m_CmdDetail = cmd.text;
+		if (onGround)
+			m_CmdDetail = "am Boden: " + cmd.text;
 	}
 
 	// Restore-Pfad fuer Kleidung: Stueck vor den Fuessen erzeugen und sofort
@@ -4735,10 +5121,19 @@ class IsuBridge
 
 		foreach (Object obj : objects)
 		{
-			if (obj.GetType().Contains("Well_Pump"))
+			if (obj.IsWell() || obj.GetWaterSourceObjectType() == EWaterSourceObjectType.WELL)
 				return obj;
 		}
 		return null;
+	}
+
+	// Empty ambient Fireplace objects (e.g. the camp spawn) have no visible
+	// construction. Use the same rule as vanilla Fireplace.IsPrepareToDelete.
+	private bool IsuWorldFireplace(FireplaceBase fireplace)
+	{
+		if (!fireplace || fireplace.GetHierarchyParent() || fireplace.IsHologram() || fireplace.IsBeingPlaced() || fireplace.IsRuined())
+			return false;
+		return !fireplace.IsBaseFireplace() || !fireplace.IsPrepareToDelete();
 	}
 
 	private FireplaceBase FindNearestFireplace(float radius, bool mustBurn)
@@ -4750,7 +5145,7 @@ class IsuBridge
 		foreach (Object obj : objects)
 		{
 			FireplaceBase fireplace = FireplaceBase.Cast(obj);
-			if (!fireplace)
+			if (!IsuWorldFireplace(fireplace))
 				continue;
 			if (mustBurn && !fireplace.IsBurning())
 				continue;
@@ -4830,7 +5225,19 @@ class IsuBridge
 		}
 	}
 
-	private void CmdFillContainer()
+	// Never overwrite another liquid or top up an infected bottle.
+	private bool CanRefillWater(Bottle_Base bottle)
+	{
+		if (!bottle || bottle.IsRuined() || bottle.GetIsFrozen() || bottle.GetAgents() != 0)
+			return false;
+		if (bottle.GetQuantity() >= bottle.GetQuantityMax() || IsPackagedDrink(bottle))
+			return false;
+		if (bottle.GetQuantity() > 0 && !IsSafeDrink(bottle))
+			return false;
+		return true;
+	}
+
+	private void CmdFillContainer(IsuCommand cmd)
 	{
 		if (!NpcReadyOnFoot())
 			return;
@@ -4847,23 +5254,37 @@ class IsuBridge
 		m_Npc.GetInventory().EnumerateInventory(InventoryTraversalType.PREORDER, items);
 		foreach (EntityAI ent : items)
 		{
-			bottle = Bottle_Base.Cast(ent);
-			if (bottle)
+			Bottle_Base candidateBottle = Bottle_Base.Cast(ent);
+			if (CanRefillWater(candidateBottle))
+			{
+				bottle = candidateBottle;
 				break;
+			}
 		}
 
 		if (!bottle)
 		{
 			m_CmdStatus = "failed";
-			m_CmdDetail = "kein Fluessigkeitsbehaelter im Inventar";
+			m_CmdDetail = "kein sicher nachfuellbarer Wasserbehaelter";
 			return;
 		}
 
+		float before = bottle.GetQuantity();
+		float fillTo = bottle.GetQuantityMax();
+		if (cmd.count > 0)
+			fillTo = Math.Min(fillTo, before + cmd.count);
 		bottle.SetLiquidType(LIQUID_WATER);
-		bottle.SetQuantity(bottle.GetQuantityMax());
+		bottle.SetQuantity(fillTo, false);
+		float added = bottle.GetQuantity() - before;
+		if (added <= 0)
+		{
+			m_CmdStatus = "failed";
+			m_CmdDetail = "keine zusaetzliche Wassermenge";
+			return;
+		}
 
 		m_CmdStatus = "done";
-		m_CmdDetail = bottle.GetType() + " mit Wasser gefuellt";
+		m_CmdDetail = bottle.GetType() + " mit Wasser gefuellt (+" + added.ToString() + " ml)";
 	}
 
 	private bool CanSelfConsume()
@@ -4973,7 +5394,7 @@ class IsuBridge
 		if (!fireplace)
 		{
 			m_CmdStatus = "failed";
-			m_CmdDetail = "kein Lagerfeuer in 3 m (erst craft fireplace)";
+			m_CmdDetail = "keine nutzbare Feuerstelle in 3 m (erst craft fireplace)";
 			return;
 		}
 
@@ -5345,24 +5766,68 @@ class IsuBridge
 		array<Man> players = new array<Man>();
 		GetGame().GetPlayers(players);
 
-		PlayerBase target = null;
+		// cmd.text = Name des Spielers, der "tp" angefordert hat (run_agent reicht ihn durch). Leer =
+		// Automatik beim Agentenstart (Host zum frischen NPC): dann der erste Spieler, der teleportiert
+		// werden darf. Mit aktiver admins.txt sind das nur Admins (oder alle bei "teleport = all"),
+		// sonst könnte jeder Mitspieler per Chat-"tp" quer über die Karte springen.
+		// Die Auswahl trifft IsuTpPick (IsuArenaControl.c). Mit Namen zählt genau dieser eine Spieler: Heißen
+		// mehrere Verbundene gleich, wird nie geraten und niemand teleportiert. Sonst könnte sich ein Gast in
+		// den Namen des Hosts umbenennen, "tp" schreiben, und die Prüfung liefe am abgelehnten Gast vorbei
+		// zum Namensvetter, dem echten Host, der dann ohne eigenen Wunsch teleportiert würde.
+		array<PlayerBase> candidates = new array<PlayerBase>();
+		array<string> names = new array<string>();
+		array<bool> allowed = new array<bool>();
 		foreach (Man man : players)
 		{
 			PlayerBase pb = PlayerBase.Cast(man);
 			if (!pb || !pb.GetIdentity())
 				continue;
-			if (cmd.text != "" && pb.GetIdentity().GetName() != cmd.text)
-				continue;
-			target = pb;
-			break;
+			candidates.Insert(pb);
+			names.Insert(pb.GetIdentity().GetName());
+			allowed.Insert(IsuAdminList.CanTeleport(pb.GetIdentity()));
 		}
 
-		if (!target)
+		string why = "";
+		int hit = -1;
+		int picked = IsuTpPick.Pick(names, allowed, cmd.text, why, hit);
+		if (picked < 0)
 		{
 			m_CmdStatus = "failed";
-			m_CmdDetail = "kein verbundener Spieler gefunden (filter: " + cmd.text + ")";
+			if (why == "ambiguous")
+			{
+				// "nicht eindeutig" erkennt run_agent wie "nicht freigegeben": Die Anfrage wird verworfen,
+				// ein Wiederholen würde am Namensvetter nichts ändern.
+				string twins = "";
+				for (int twin = 0; twin < names.Count(); twin++)
+				{
+					if (names.Get(twin) != cmd.text)
+						continue;
+					if (twins != "")
+						twins = twins + ", ";
+					twins = twins + IsuAdminList.Describe(candidates.Get(twin).GetIdentity());
+				}
+				Print("[IsuSurvivor] Teleport ABGELEHNT: Name nicht eindeutig, mehrere Spieler tragen den Namen \"" + cmd.text + "\" (" + twins + "), niemand wird teleportiert");
+				m_CmdDetail = "Teleport abgelehnt, Name nicht eindeutig: " + cmd.text;
+			}
+			else if (why == "denied")
+			{
+				// Ein bestimmter Spieler hat gefragt: ablehnen, ins RPT loggen, ihm im Chat Bescheid geben.
+				// "nicht freigegeben" erkennt run_agent und verwirft die Anfrage, statt es immer wieder zu versuchen.
+				candidates.Get(hit).IsuDenyTeleport();
+				m_CmdDetail = "Teleport nicht freigegeben (admins.txt): " + cmd.text;
+			}
+			else if (why == "nobody")
+			{
+				m_CmdDetail = "kein freigegebener Spieler verbunden (admins.txt)";
+			}
+			else
+			{
+				m_CmdDetail = "kein verbundener Spieler gefunden (filter: " + cmd.text + ")";
+			}
 			return;
 		}
+
+		PlayerBase target = candidates.Get(picked);
 
 		vector pos = m_Npc.GetPosition() + "2 0 2";
 		pos[1] = GetGame().SurfaceY(pos[0], pos[2]);
@@ -5399,6 +5864,22 @@ class IsuBridge
 			m_CmdStatus = "failed";
 			m_CmdDetail = "CreateObjectEx fehlgeschlagen: " + cmd.text;
 			return;
+		}
+
+		// The craft recipe already consumed a rag. Attach that tinder so the
+		// new fireplace is real even before light_fire adds fuel.
+		Fireplace crafted = Fireplace.Cast(obj);
+		if (crafted && cmd.item == "Rag")
+		{
+			ItemBase tinder = ItemBase.Cast(crafted.GetInventory().CreateAttachment("Rag"));
+			if (!tinder)
+			{
+				GetGame().ObjectDelete(crafted);
+				m_CmdStatus = "failed";
+				m_CmdDetail = "Feuerstelle nahm keinen Zuender an";
+				return;
+			}
+			tinder.SetQuantity(1);
 		}
 
 		m_CmdStatus = "done";
@@ -6070,7 +6551,7 @@ class IsuBridge
 		state.uptime = GetGame().GetTickTime();
 		// 0.10.0 (24.10.2026): engage-Detail mit |SCHUSS=|HAND=|ESK=, npc.shots,
 		// side_command, Magazine mit echter Patronenzahl
-		state.bridge_version = "0.10.0";
+		state.bridge_version = "0.13.0";
 
 		if (m_Npc)
 		{
@@ -6087,6 +6568,7 @@ class IsuBridge
 			state.npc.health = m_Npc.GetHealth("GlobalHealth", "Health");
 			state.npc.blood = m_Npc.GetHealth("GlobalHealth", "Blood");
 			state.npc.water = m_Npc.GetStatWater().Get();
+			state.npc.br_mode = IsuAgentRegistry.IsBrMode(m_Npc);
 			state.npc.energy = m_Npc.GetStatEnergy().Get();
 			state.npc.heat_comfort = m_Npc.GetStatHeatComfort().Get();
 			if (m_Npc.GetStomach())
@@ -6156,6 +6638,7 @@ class IsuBridge
 	{
 		array<EntityAI> items = new array<EntityAI>();
 		m_Npc.GetInventory().EnumerateInventory(InventoryTraversalType.PREORDER, items);
+		bool spareBottle = HasSpareBottle(items);
 
 		EntityAI inHands = m_Npc.GetHumanInventory().GetEntityInHands();
 
@@ -6165,7 +6648,7 @@ class IsuBridge
 				continue;
 
 			ItemBase item = ItemBase.Cast(ent);
-			if (!item)
+			if (!item || item.IsSetForDeletion())
 				continue;
 
 			IsuItemInfo info = new IsuItemInfo();
@@ -6185,13 +6668,24 @@ class IsuBridge
 			Edible_Base foodInfo = Edible_Base.Cast(item);
 			if (foodInfo)
 			{
-				info.food_safe = !IsDrinkItem(foodInfo) && IsSafeFood(foodInfo);
+				info.agents = foodInfo.GetAgents();
+				if (info.kind == "food" || info.kind == "drink")
+				{
+					info.is_sealed = IsSealedCan(foodInfo);
+					if (state.npc.alive && !state.npc.br_mode)
+						info.shareable = IsShareableCargo(foodInfo, spareBottle);
+				}
+				// Keep this assignment identical to the ground snapshot. In
+				// Enforce a negated compound assignment misreported safe fruit.
+				if (info.kind == "food")
+					info.food_safe = IsSafeFood(foodInfo);
 				if (foodInfo.GetFoodStage())
 					info.food_stage = foodInfo.GetFoodStageType();
 				if (IsDrinkItem(foodInfo))
 				{
 					info.liquid_type = foodInfo.GetLiquidType();
 					info.liquid_safe = IsSafeDrink(foodInfo);
+					info.can_refill = CanRefillWater(Bottle_Base.Cast(foodInfo));
 				}
 			}
 
@@ -6217,6 +6711,8 @@ class IsuBridge
 				ClothingStats(info.classname, cw, cs, csl);
 				info.warmth = cw;
 				info.cargo_size = ItemCargoSize(item);
+				if (info.worn && info.cargo_size > 0)
+					AddWornCargo(state.npc, item.GetInventory().GetCargo());
 				if (info.cargo_size == 0)
 					info.cargo_size = cs;
 				info.slot = csl;
@@ -6325,13 +6821,47 @@ class IsuBridge
 		return cargo.GetWidth() * cargo.GetHeight();
 	}
 
+	// Nur das getragene Raster. Ein Beutel im Rucksack belegt darin
+	// seinen eigenen Platz, sein Inhalt wird nicht nochmals abgezogen.
+	private void AddWornCargo(IsuNpcState npc, CargoBase cargo)
+	{
+		if (!cargo || cargo.IsProxyCargo())
+			return;
+		int capacity = cargo.GetWidth() * cargo.GetHeight();
+		npc.cargo_total += capacity;
+		int freeSlots = capacity;
+		for (int index = 0; index < cargo.GetItemCount(); index++)
+		{
+			int width = 0;
+			int height = 0;
+			cargo.GetItemSize(index, width, height);
+			// Auf dem Dedicated Server kann das UI-Raster leer sein.
+			// In diesem Fall dieselbe Flaeche wie Expansion verwenden.
+			int used = width * height;
+			if (used <= 0)
+			{
+				ItemBase cargoItem = ItemBase.Cast(cargo.GetItem(index));
+				if (cargoItem)
+					used = cargoItem.Expansion_GetItemSize();
+			}
+			if (used <= 0)
+				return;
+			freeSlots -= used;
+		}
+		if (freeSlots > 0)
+			npc.cargo_free += freeSlots;
+	}
+
 	private void CollectNearby(IsuState state, vector center)
 	{
 		array<Object> objects = new array<Object>();
 		array<CargoBase> cargos = new array<CargoBase>();
 		GetGame().GetObjectsAtPosition3D(center, 100, objects, cargos);
 
-		int itemCount = 0;
+		// The engine's enumeration is unsorted. Near a busy warehouse a
+		// bottle at the NPC's feet used to disappear after 30 random items.
+		array<ref IsuEntityInfo> groundItems = new array<ref IsuEntityInfo>();
+		array<float> groundScores = new array<float>();
 
 		foreach (Object obj : objects)
 		{
@@ -6353,15 +6883,30 @@ class IsuBridge
 			AnimalBase animal;
 			CarScript car;
 			FireplaceBase fireplace;
+			TentBase tent;
 			GardenBase garden;
 			ItemBase item;
 
-			if (obj.GetType().Contains("Well_Pump"))
+			if (obj.IsWell() || obj.GetWaterSourceObjectType() == EWaterSourceObjectType.WELL)
 			{
 				info.kind = "water";
 			}
+			else if (Class.CastTo(tent, obj))
+			{
+				if (tent.GetHierarchyParent() || tent.IsHologram() || tent.IsBeingPlaced() || tent.IsRuined())
+					continue;
+				info.kind = "tent";
+				info.tent_state = tent.IsuTentState();
+				if (info.distance <= 3 && IsuUsableDepot(tent) && tent.GetInventory() && tent.GetInventory().GetCargo())
+				{
+					info.cargo = tent.GetInventory().GetCargo().GetItemCount();
+					info.cargo_checked = true;
+				}
+			}
 			else if (Class.CastTo(fireplace, obj))
 			{
+				if (!IsuWorldFireplace(fireplace))
+					continue;
 				if (fireplace.IsBurning())
 					info.kind = "fire_burning";
 				else
@@ -6385,6 +6930,8 @@ class IsuBridge
 				info.kind = "ai";
 				// Mit-Agenten sind namentlich erkennbar (Arena-Sozialverhalten)
 				info.name = IsuAgentRegistry.AgentName(otherAi);
+				if (info.name != "" && info.distance <= 12.0 && IsSupplyAlly(otherAi))
+					SupplyNeeds(otherAi, info.needs_food, info.needs_drink);
 			}
 			else if (Class.CastTo(player, obj))
 			{
@@ -6421,14 +6968,45 @@ class IsuBridge
 			}
 			else if (Class.CastTo(item, obj))
 			{
-				if (info.distance > 40 || itemCount >= 30)
+				if (info.distance > 40)
 					continue;
 				// nur loses Bodenitem, nichts in Haenden/Inventaren
 				if (item.GetHierarchyParent())
 					continue;
 				info.kind = "item";
 				info.item_kind = GroundItemKind(item);
+				float score = info.distance;
+				if (info.item_kind == "food" || info.item_kind == "drink")
+					score = score - 40;
+				int slotIndex = groundItems.Count();
+				while (slotIndex > 0 && score < groundScores.Get(slotIndex - 1))
+					slotIndex--;
+				if (slotIndex >= 30)
+					continue;
+				groundItems.InsertAt(info, slotIndex);
+				groundScores.InsertAt(score, slotIndex);
+				if (groundItems.Count() > 30)
+				{
+					groundItems.Remove(30);
+					groundScores.Remove(30);
+				}
 				info.cargo = CountContents(item);
+				info.health = item.GetHealth("", "");
+				info.quantity = item.GetQuantity();
+				info.frozen = item.GetIsFrozen();
+				// Keine Klassenname-Heuristik: identische Pruefung wie vor
+				// eat/drink. Nach der Aufnahme erneut im Inventar pruefen.
+				Edible_Base groundFood = Edible_Base.Cast(item);
+				if (groundFood && (info.item_kind == "food" || info.item_kind == "drink"))
+				{
+					info.is_sealed = IsSealedCan(groundFood);
+					if (groundFood.GetFoodStage())
+						info.food_stage = groundFood.GetFoodStageType();
+					if (info.item_kind == "drink")
+						info.liquid_safe = IsSafeDrink(groundFood);
+					else
+						info.food_safe = IsSafeFood(groundFood);
+				}
 				// Boden-Kleidung: Waerme/Slot aus der Config, Stauraum vom Entity
 				if (info.item_kind == "clothing")
 				{
@@ -6442,7 +7020,7 @@ class IsuBridge
 						info.cargo_size = gs;
 					info.slot = gsl;
 				}
-				itemCount++;
+				continue;
 			}
 			else
 			{
@@ -6456,6 +7034,13 @@ class IsuBridge
 
 			if (state.nearby.Count() >= 40)
 				break;
+		}
+
+		foreach (IsuEntityInfo groundEntry : groundItems)
+		{
+			if (state.nearby.Count() >= 40)
+				break;
+			state.nearby.Insert(groundEntry);
 		}
 
 		// Nachlauf: Bodenitems markieren, die direkt bei einem anderen Bot
@@ -6508,6 +7093,9 @@ class IsuBridge
 	// (Zeit/Wetter sind global); nur temp_c braucht den NPC (Environment).
 	private void CollectWorld(IsuState state)
 	{
+		state.world.map_id = GetGame().GetWorldName();
+		state.world.map_id.ToLower();
+		state.world.size_m = GetGame().GetWorld().GetWorldSize();
 		int year;
 		int month;
 		int day;
@@ -6593,6 +7181,13 @@ class IsuBridge
 
 	private bool StartWalk(vector target)
 	{
+		float worldSize = GetGame().GetWorld().GetWorldSize();
+		if (worldSize > 0 && (target[0] < 0 || target[2] < 0 || target[0] >= worldSize || target[2] >= worldSize))
+		{
+			m_CmdStatus = "failed";
+			m_CmdDetail = "Ziel ausserhalb der Karte";
+			return false;
+		}
 		m_MoveTarget = target;
 
 		// Falls der NPC aus einem alten Dormant-Zustand eingefroren ist

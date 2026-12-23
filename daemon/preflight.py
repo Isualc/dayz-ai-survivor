@@ -31,6 +31,9 @@ import sys
 import urllib.error
 import urllib.request
 
+from llm_backends import (ANTHROPIC_API_MODELS, API_DEFAULTS, PROVIDERS,
+                          BackendError, planner_env, validate_backend)
+
 DAEMON_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.dirname(DAEMON_DIR)
 ROSTER_FILE = os.path.join(REPO_DIR, "arena", "agents.json")
@@ -47,22 +50,11 @@ PROJECT_CLI_EXE = os.path.join(REPO_DIR, ".runtime", "claude-code", "node_module
 # Ports müssen zu run_agent.resolve_backend / arena_supervisor passen
 CCR_PORT = 3456      # claude-code-router: openai/ google/ xai/
 LLAMA_PORT = 8080    # llama-server: local/
-NATIVE_PREFIXES = ("codex/", "gemini-cli/", "antigravity/", "mistral/", "moonshot/")
+NATIVE_PREFIXES = tuple(p + "/" for p in sorted(PROVIDERS))
 NATIVE_CLI_CONFIG = {
     "codex": ("Codex-CLI", "ISU_CODEX_CLI"),
     "gemini-cli": ("Gemini-CLI", "ISU_GEMINI_CLI"),
     "antigravity": ("Antigravity-CLI", "ISU_ANTIGRAVITY_CLI"),
-}
-
-# Kurzname -> volle Anthropic-Modell-ID (Kopie aus run_agent.ANTHROPIC_API_ALIASES,
-# nur für den optionalen Ping gebraucht)
-ANTHROPIC_API_ALIASES = {
-    "haiku": "claude-haiku-4-5-20251001",
-    "sonnet": "claude-sonnet-4-6",
-    "opus": "claude-opus-4-8",
-    "fable": "claude-fable-5",
-    "fable-5.1": "claude-fable-5-1",
-    "fable-5-1": "claude-fable-5-1",
 }
 
 _COLORS = {"ok": "\x1b[32m", "warn": "\x1b[33m", "fail": "\x1b[31m"}
@@ -219,10 +211,12 @@ def check_native_cli(models: list[str], provider: str) -> tuple[str, str, str] |
     if provider == "antigravity":
         # No prompt, auth operation or keychain read: even explicitly enabled
         # model pings must never turn this installation check into a model call.
+        env = planner_env(os.environ)
+        env.update({"AGY_CLI_DISABLE_AUTO_UPDATE": "true", "AGY_CLI_HIDE_ACCOUNT_INFO": "1"})
         try:
             result = subprocess.run(
                 [*command, "--version"], stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
                 timeout=10, check=False,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
             )
@@ -239,26 +233,40 @@ def check_native_cli(models: list[str], provider: str) -> tuple[str, str, str] |
 
 def check_direct_api_key(models: list[str], provider: str,
                          env_name: str) -> tuple[str, str, str] | None:
-    if not any(m.startswith(provider + "/") for m in models):
+    selected = [m for m in models if m.startswith(provider + "/")]
+    if not selected:
         return None
-    label = provider.capitalize() + "-API-Key"
-    if os.environ.get(env_name, "").strip():
-        return (label, "ok", "gesetzt (direkte API, keine Online-Validierung)")
-    return (label, "fail", f"{env_name} fehlt - tools/set_api_keys.ps1 ausfuehren "
-            "und Supervisor neu starten")
+    label = ("DeepSeek" if provider == "deepseek" else provider.capitalize()) + "-API-Key"
+    if not os.environ.get(env_name, "").strip():
+        return (label, "fail", f"{env_name} fehlt - tools/set_api_keys.ps1 ausfuehren "
+                "und Supervisor neu starten")
+    try:
+        for model in selected:
+            validate_backend(model)
+    except BackendError as exc:
+        return (label, "fail", str(exc))
+    return (label, "ok", "gesetzt (direkte API, keine Online-Validierung)")
 
 
 def check_retired_moonshot(models: list[str]) -> tuple[str, str, str] | None:
-    # Offizielle Modellliste, geprüft 2026-09-08:
+    # Offizielle Modellliste, geprüft 2026-12-13:
     # https://platform.kimi.ai/docs/models. Custom-IDs bleiben frei wählbar.
     retired = {"kimi-k2.5", "kimi-k2-0905-preview", "kimi-k2-0711-preview",
                "kimi-k2-turbo-preview", "kimi-k2-thinking", "kimi-k2-thinking-turbo",
                "kimi-latest", "kimi-thinking-preview"}
+    legacy = False
     for model in models:
         provider, _, name = model.partition("/")
-        if provider == "moonshot" and (name in retired or name.startswith("moonshot-v1")):
-            return ("Moonshot-Modell", "fail", "gewaehlte alte Modellserie ist eingestellt; "
-                    "kimi-k2.6, kimi-k3 oder kimi-k2.7-code waehlen")
+        if provider != "moonshot":
+            continue
+        if name in retired or name.startswith("moonshot-v1"):
+            return ("Moonshot-Modell", "fail", "Modellserie eingestellt - "
+                    "kimi-k3.1-pro oder kimi-k3 waehlen")
+        if name in ("kimi-k2.6", "kimi-k2.7-code", "kimi-k2.7-code-highspeed"):
+            legacy = True
+    if legacy:
+        return ("Moonshot-Modell", "warn", "K2.6 und K2.7 nur fuer Konten vor 01.11.2026 "
+                "bis voraussichtlich Ende Dezember - kimi-k3.1-pro oder kimi-k3 waehlen")
     return None
 
 
@@ -307,14 +315,12 @@ def claude_auth_status(launch: list[str] | None = None) -> tuple[bool | None, st
     """Lokaler Login-Check per 'claude auth status --json' (kein Modellaufruf,
     keine Tokens). -> (eingeloggt?, Detail); None = nicht feststellbar.
 
-    Gleiche Env wie der Gehirn-Spawn für Plan-Modelle: ein gesetzter
-    ANTHROPIC_API_KEY bleibt drin, weil die CLI ihn dann statt des OAuth-Logins
-    nimmt. Befund 16.10.: abgelaufener OAuth-Login kam erst im Spiel als
-    Sprechblase "Failed to authenticate: OAuth session expired" an."""
+    Wie beim Spawn für Plan-Modelle darf ein gesetzter ANTHROPIC_API_KEY
+    einen abgelaufenen OAuth-Login nicht verdecken."""
     launch = launch if launch is not None else cli_launch()
     if not launch:
         return None, "kein CLI-Startpfad"
-    env = dict(os.environ)
+    env = planner_env(os.environ)
     for key in ("CLAUDECODE", "CLAUDE_CODE", "CLAUDE_CODE_ENTRYPOINT"):
         env.pop(key, None)
     try:
@@ -398,7 +404,7 @@ def check_pings(models: list[str]) -> list[tuple[str, str, str]]:
                 continue
             pinged.add("anthropic-api")
             name = ml.partition("/")[2]
-            full = ANTHROPIC_API_ALIASES.get(name.lower(), name)
+            full = ANTHROPIC_API_MODELS.get(name.lower(), name)
             level, detail = _ping_messages("https://api.anthropic.com", full,
                                            {"x-api-key": key})
             results.append((f"Ping api/{name}", level, detail))
@@ -459,8 +465,7 @@ def run_checks(models: list[str] | None = None) -> list[tuple[str, str, str]]:
         r = check_native_cli(models, provider)
         if r:
             results.append(r)
-    for provider, env_name in (("mistral", "MISTRAL_API_KEY"),
-                               ("moonshot", "MOONSHOT_API_KEY")):
+    for provider, (env_name, _, _) in API_DEFAULTS.items():
         r = check_direct_api_key(models, provider, env_name)
         if r:
             results.append(r)
@@ -511,7 +516,7 @@ def login_main(interactive: bool) -> int:
     if ans not in ("", "j", "y", "ja", "yes"):
         return 1
     launch = cli_launch()
-    env = dict(os.environ)
+    env = planner_env(os.environ)
     for key in ("CLAUDECODE", "CLAUDE_CODE", "CLAUDE_CODE_ENTRYPOINT"):
         env.pop(key, None)
     try:

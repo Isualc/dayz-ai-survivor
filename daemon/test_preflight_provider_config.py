@@ -45,6 +45,37 @@ class ProviderPreflightTests(unittest.TestCase):
         result = preflight.run_checks(["mistral/mistral-small-latest", "moonshot/kimi-k3"])
         self.assertEqual(preflight.summarize(result)[2], 2)
 
+    def test_deepseek_only_roster_validates_locally_without_credential_disclosure(self):
+        models = ["deepseek/deepseek-flash", "deepseek/deepseek-v4-pro"]
+        with patch.object(preflight, "check_cli", side_effect=AssertionError("Claude used")), \
+             patch.object(preflight, "_port_open", side_effect=AssertionError("router used")), \
+             patch.object(llm_backends.urllib.request, "build_opener", side_effect=AssertionError("network used")):
+            missing = preflight.run_checks(models)
+            self.assertEqual(preflight.summarize(missing)[2], 1)
+            self.assertIn("DEEPSEEK_API_KEY", str(missing))
+            with patch.dict(preflight.os.environ, {"DEEPSEEK_API_KEY": "test-key", "ISU_PREFLIGHT_PING": "1"}):
+                result = preflight.run_checks(models)
+                self.assertEqual(preflight.summarize(result)[2], 0)
+                self.assertIn(("DeepSeek-API-Key", "ok"), [r[:2] for r in result])
+                self.assertNotIn("test-key", str(result))
+                self.assertEqual(preflight.summarize(preflight.run_checks(models + ["deepseek/default"]))[2], 1)
+                for url in ("http://example.invalid", "https://user:test-key@example.invalid",
+                            "https://example.invalid:test-key", "https://[test-key"):
+                    with patch.dict(preflight.os.environ, {"DEEPSEEK_BASE_URL": url}):
+                        result = preflight.run_checks(models)
+                        self.assertEqual(preflight.summarize(result)[2], 1)
+                        self.assertIn("DEEPSEEK_BASE_URL", str(result))
+                        self.assertNotIn("test-key", str(result))
+
+    def test_anthropic_ping_uses_current_versioned_api_ids(self):
+        with patch.dict(preflight.os.environ, {"ANTHROPIC_API_KEY": "test-key", "ISU_PREFLIGHT_PING": "1"}), \
+             patch.object(preflight, "_ping_messages", return_value=("ok", "mock")) as ping:
+            for alias, expected in (("haiku", "claude-haiku-5-5"), ("opus", "claude-opus-5-6"),
+                                    ("sonnet", "claude-sonnet-5-6"), ("fable-5.2", "claude-fable-5-2"),
+                                    ("claude-opus-5", "claude-opus-5")):
+                preflight.check_pings(["api/" + alias])
+                self.assertEqual(ping.call_args.args[1], expected)
+
     def test_native_cli_only_checks_its_own_installation(self):
         with patch.object(llm_backends, "cli_launch", return_value=["mock-cli.exe"]) as launch, \
              patch.object(preflight, "check_cli", side_effect=AssertionError("Claude used")):
@@ -62,7 +93,8 @@ class ProviderPreflightTests(unittest.TestCase):
     def test_antigravity_only_runs_local_version_without_keys_or_paid_fallback(self):
         command = [r"C:\Test Install\agy.exe"]
         with patch.dict(preflight.os.environ, {"ISU_PREFLIGHT_PING": "1",
-                                               "ISU_PREFLIGHT_NETWORK": "1"}), \
+                                               "ISU_PREFLIGHT_NETWORK": "1",
+                                               "DEEPSEEK_API_KEY": "test-key"}), \
              patch.object(llm_backends, "cli_launch", return_value=command) as launch, \
              patch.object(preflight.subprocess, "run",
                           return_value=subprocess.CompletedProcess(command, 0)) as run, \
@@ -74,6 +106,8 @@ class ProviderPreflightTests(unittest.TestCase):
         run.assert_called_once_with(
             [*command, "--version"], stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            env={"ISU_PREFLIGHT_PING": "1", "ISU_PREFLIGHT_NETWORK": "1",
+                 "AGY_CLI_DISABLE_AUTO_UPDATE": "true", "AGY_CLI_HIDE_ACCOUNT_INFO": "1"},
             timeout=10, check=False,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if preflight.os.name == "nt" else 0,
         )
@@ -138,6 +172,10 @@ class ProviderPreflightTests(unittest.TestCase):
 
     def test_retired_moonshot_is_rejected_but_custom_models_are_allowed(self):
         self.assertEqual(preflight.check_retired_moonshot(["moonshot/kimi-k2.5"])[1], "fail")
+        for model in ("kimi-k2.6", "kimi-k2.7-code", "kimi-k2.7-code-highspeed"):
+            self.assertEqual(preflight.check_retired_moonshot(["moonshot/" + model])[1], "warn")
+            self.assertEqual(preflight.check_retired_moonshot(["moonshot/" + model, "moonshot/kimi-k2.5"])[1], "fail")
+        self.assertIsNone(preflight.check_retired_moonshot(["moonshot/kimi-k3.1-pro"]))
         self.assertIsNone(preflight.check_retired_moonshot(["moonshot/Custom-Future-Model"]))
         self.assertEqual(llm_backends.parse_backend("moonshot/Custom-Future-Model").model,
                          "Custom-Future-Model")
@@ -163,7 +201,7 @@ class MenuAndSupervisorTests(unittest.TestCase):
 
     def test_custom_native_id_is_preserved_in_arena_request(self):
         with patch.dict(arena_supervisor.os.environ, {}, clear=True):
-            for provider in ("mistral", "antigravity"):
+            for provider in ("mistral", "antigravity", "deepseek"):
                 with self.subTest(provider=provider):
                     selector = provider + "/Custom-Fable-Model"
                     cfg = arena_supervisor.parse_command(
@@ -173,7 +211,8 @@ class MenuAndSupervisorTests(unittest.TestCase):
 
     def test_fable_51_keeps_explicit_model_and_api_route(self):
         with patch.dict(arena_supervisor.os.environ, {}, clear=True):
-            for model in ("claude-fable-5-1", "api/claude-fable-5-1", "api/fable-5.1"):
+            for model in ("claude-fable-5-1", "api/claude-fable-5-1", "api/fable-5.1",
+                          "claude-fable-5-2", "api/claude-fable-5-2", "api/fable-5.2"):
                 cfg = arena_supervisor.parse_command("start|viktor:1:" + model)
                 self.assertEqual(cfg["agents"]["viktor"]["model"], model)
                 self.assertIsNone(preflight.check_fable([model]))
@@ -182,7 +221,7 @@ class MenuAndSupervisorTests(unittest.TestCase):
     def test_native_roster_never_starts_cloud_router_or_llama(self):
         cfg = {"agents": {str(i): {"enabled": True, "model": model} for i, model in enumerate(
             ["codex/default", "gemini-cli/default", "antigravity/default",
-             "mistral/mistral-small-latest", "moonshot/kimi-k3"])}}
+             "mistral/mistral-small-latest", "moonshot/kimi-k3", "deepseek/deepseek-flash"])}}
         with patch.object(arena_supervisor, "port_open", side_effect=AssertionError("port probed")), \
              patch.object(arena_supervisor, "spawn_backend", side_effect=AssertionError("backend started")):
             self.assertTrue(arena_supervisor.ensure_backends(cfg))
@@ -226,6 +265,15 @@ class ClaudeLoginTests(unittest.TestCase):
         self.assertIs(self._status('{"loggedIn": true, "authMethod": "claude.ai"}')[0], True)
         self.assertIs(self._status('{"loggedIn": false, "authMethod": "none"}', 1)[0], False)
         self.assertIsNone(self._status("Error: something odd", 1)[0])
+
+    def test_plan_login_cannot_be_masked_by_api_keys(self):
+        env = {"ANTHROPIC_API_KEY": "test-key", "DEEPSEEK_API_KEY": "test-key", "PATH": "fixture"}
+        with patch.dict(preflight.os.environ, env, clear=True), \
+             patch.object(preflight.subprocess, "run", return_value=subprocess.CompletedProcess(
+                 [], 1, stdout='{"loggedIn": false}', stderr="")) as run:
+            self.assertIs(preflight.claude_auth_status(["mock-claude.exe"])[0], False)
+            self.assertEqual(run.call_args.kwargs["env"], {"PATH": "fixture"})
+            self.assertEqual(preflight.os.environ["ANTHROPIC_API_KEY"], "test-key")
 
     def test_auth_status_timeout_is_unknown(self):
         with patch.object(preflight.subprocess, "run",

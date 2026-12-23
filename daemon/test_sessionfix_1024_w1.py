@@ -297,7 +297,7 @@ class RestoreTests(unittest.TestCase):
             path = os.path.join(folder, "last_inventory.json")
             with patch.object(run_agent, "SNAPSHOT_FILE", path):
                 run_agent.save_inventory_snapshot(state)
-                data = json.load(open(path, encoding="utf-8"))
+                data = json.loads(Path(path).read_text(encoding="utf-8"))
         self.assertEqual(data["items"][0], {"classname": "TShirt_Blue", "kind": "clothing",
                                             "worn": False, "slot": "Body"})
         self.assertTrue(data["items"][1]["worn"])
@@ -457,7 +457,7 @@ class ChatAndSitrepTests(WatcherTestBase):
         with patch.object(run_agent, "_squad_lines",
                           return_value="Konrad 390 m W (x10000 z11950, HP70, im KAMPF)") as sq:
             info = w.drain_info()
-        sq.assert_called_once_with("birgit", 10391.0, 11938.0, details=True)
+        sq.assert_called_once_with("birgit", 10391.0, 11938.0, details=True, state=self.base_state())
         self.assertTrue(info.startswith("Lagezentrum (Stand jetzt): Konrad 390 m W"))
         self.assertRegex(info, r"Auslöser vor 4\d s: Konrad ist im Kampf$")
         self.assertEqual(w.drain_info(), "", "Digest geleert")
@@ -641,7 +641,7 @@ class RespawnTests(unittest.TestCase):
         self.assertIn("Todesumstand: als Mitfahrer im Fahrzeug (Unfall/Sturz).", text)
         self.assertIn("A" * 100 + " |", text)
         self.assertNotIn("A" * 101, text)
-        self.assertIn("Du bist am Lager erwacht (x=11297 z=12157).", text)
+        self.assertIn("Du bist bei x=11297 z=12157 erwacht.", text)
         self.assertIn("Squad jetzt: Igor 1290 m W", text)
         self.assertIn("Bewaffnet: NEIN", text, "Pickaxe ist keine Waffe")
         self.assertIn("Nicht wiederhergestellt (liegt bei deiner Leiche): Crowbar, SteakKnife.", text)
@@ -718,7 +718,7 @@ class MapBriefingTests(unittest.TestCase):
         with patch.object(run_agent, "active_map", return_value="nasdara"), \
                 patch.object(run_agent, "CAMP_POS", (11294.8, 12159.1)):
             txt = run_agent.map_briefing()
-        self.assertIn("Euer Lager/Treffpunkt in dieser Runde: x11295 z12159.", txt)
+        self.assertIn("Euer Treffpunkt in dieser Runde liegt bei x11295 z12159.", txt)
         self.assertNotIn("Dein Lager liegt in der grossen Stadt", txt)
         self.assertNotIn("{CAMP}", txt)
         for key in run_agent._MAP_BRIEFINGS:

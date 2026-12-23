@@ -81,11 +81,11 @@ class IsuDropdown
 	protected int ShadeFor(int i, int rows)
 	{
 		if (i == m_Current)
-			return ARGB(255, 50, 66, 44);
+			return ARGB(255, 21, 86, 79);
 		int r = i % rows;
 		if (r % 2 == 1)
-			return ARGB(255, 33, 43, 37);
-		return ARGB(255, 27, 36, 32);
+			return ARGB(255, 40, 61, 68);
+		return ARGB(255, 21, 33, 37);
 	}
 
 	protected int RowCount()
@@ -123,6 +123,13 @@ class IsuDropdown
 		if (!popup || !m_Items || !m_Head || !menuRoot)
 			return;
 		int count = m_Items.Count();
+		// Lange Kataloge bleiben unter dem Kopf, auch in der letzten Zeile.
+		if (m_KindTag == IsuArenaMenu.DD_MODEL)
+		{
+			m_Cols = 1;
+			if (count > 12)
+				m_Cols = 2;
+		}
 		int rows = RowCount();
 
 		// Geometrie: unter dem Kopf aufklappen; wenn unten kein Platz ist, nach
@@ -151,7 +158,7 @@ class IsuDropdown
 		if (colW <= 0)
 			colW = headW;
 		// Die vollstaendige Modellbezeichnung muss auch bei schmalem Kopf
-		// sichtbar bleiben, etwa Fable 5.1 API oder K2.7 Highspeed.
+		// sichtbar bleiben, etwa Gemini 4 Hydrogen oder Kimi K3.1 Pro.
 		if (m_KindTag == IsuArenaMenu.DD_MODEL && colW < 320 * uiScale)
 			colW = 320 * uiScale;
 		float listW = colW * m_Cols;
@@ -201,6 +208,13 @@ class IsuDropdown
 				bg.SetColor(ShadeFor(i, rows));
 				bg.SetUserID(ShadeFor(i, rows));
 			}
+			ImageWidget selectedBar = ImageWidget.Cast(iw.FindAnyWidget("DdSelection"));
+			if (selectedBar)
+			{
+				selectedBar.SetFlags(WidgetFlags.EXACTPOS | WidgetFlags.EXACTSIZE);
+				selectedBar.SetSize(4 * uiScale, rowH);
+				selectedBar.Show(i == m_Current);
+			}
 			TextWidget lbl = TextWidget.Cast(iw.FindAnyWidget("DdItemLabel"));
 			string txt = "";
 			if (i < count)
@@ -212,12 +226,12 @@ class IsuDropdown
 				lbl.SetSize(colW - 24 * uiScale, rowH);
 				lbl.SetTextExactSize(Math.Round(16 * uiScale));
 				lbl.SetText(txt);
-				lbl.SetColor(ARGB(255, 231, 236, 225));
+				lbl.SetColor(ARGB(255, 236, 246, 245));
 			}
 			else
 			{
 				b.SetText(txt);
-				b.SetTextColor(ARGB(255, 231, 236, 225));
+				b.SetTextColor(ARGB(255, 236, 246, 245));
 			}
 			// Fueller-Zellen sind nicht auswaehlbar (kein Eintrag in m_ItemBtns).
 			if (i < count)
@@ -388,43 +402,36 @@ class IsuArenaMenu extends UIScriptedMenu
 	// Modellwahl ZWEISTUFIG: erst Provider, dann Modell. Praefix = Backend
 	// (resolve_backend): ohne = Anthropic Max-Plan, api/ = Anthropic-API,
 	// openai/ google/ xai/ = claude-code-router, local/ = llama-server.
-	// codex/ gemini-cli/ = bestehender CLI-Login; mistral/ moonshot/ = direkte API.
-	// Modelle 2026-08-23 gegen die Provider-Doku aktualisiert (Anthropic: Opus 5
-	// seit 24.07.; OpenAI: GPT-5.6 Sol/Terra/Luna; Google: Gemini 3.6 Flash GA;
-	// xAI: Grok 4.6, die 4.20-Varianten sind retired und redirecten auf 4.3).
-	static ref TStringArray s_Providers = {"Anthropic", "OpenAI", "Google", "xAI", "Local", "Codex CLI", "Gemini CLI", "Mistral API", "Moonshot API", "Antigravity CLI"};
-	static ref TStringArray s_AnthropicModels = {"sonnet", "haiku", "opus", "claude-fable-5", "claude-opus-5", "claude-sonnet-5", "claude-opus-4-8", "api/sonnet", "api/haiku", "api/opus", "claude-fable-5-1", "api/claude-fable-5-1"};
-	static ref TStringArray s_AnthropicLabels = {"Sonnet (auto)", "Haiku 4.5", "Opus (auto)", "Fable 5", "Opus 5", "Sonnet 5", "Opus 4.8", "Sonnet (API)", "Haiku (API)", "Opus (API)", "Fable 5.1", "Fable 5.1 API"};
-	static ref TStringArray s_OpenAIModels = {"openai/gpt-5.6-sol", "openai/gpt-5.6-terra", "openai/gpt-5.6-luna", "openai/gpt-5.5", "openai/gpt-5.4", "openai/gpt-5.4-mini"};
-	static ref TStringArray s_OpenAILabels = {"GPT-5.6 Sol", "GPT-5.6 Terra", "GPT-5.6 Luna", "GPT-5.5", "GPT-5.4", "GPT-5.4-mini"};
-	static ref TStringArray s_GoogleModels = {"google/gemini-3.6-flash", "google/gemini-3.5-flash", "google/gemini-3.5-flash-lite", "google/gemini-3.1-pro", "google/gemini-3.1-pro-preview"};
-	// Labels OHNE "Gemini"/"Grok"-Praefix: die Provider-Spalte zeigt schon Google/xAI,
-	// das spart Breite in der engen Modell-Spalte.
-	static ref TStringArray s_GoogleLabels = {"3.6 Flash", "3.5 Flash", "3.5 Lite", "3.1 Pro", "3.1 Pro prev"};
-	static ref TStringArray s_XaiModels = {"xai/grok-4.6", "xai/grok-4.5", "xai/grok-4.3"};
-	static ref TStringArray s_XaiLabels = {"4.6", "4.5", "4.3"};
+	// Katalog 13.12.2026. Nur die Modell-ID verlaesst das Menue.
+	// Anbieter-Indizes bleiben stabil. Alte IDs funktionieren im Roster weiter,
+	// solange der Anbieter sie bedient. CLI-Standard nutzt das jeweilige Konto.
+	static ref TStringArray s_Providers = {"Anthropic", "OpenAI", "Google", "xAI", "Local", "Codex CLI", "Gemini CLI", "Mistral API", "Moonshot API", "Antigravity CLI", "DeepSeek API"};
+	static ref TStringArray s_AnthropicModels = {"sonnet", "haiku", "opus", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6", "claude-fable-5-2", "api/haiku", "api/sonnet", "api/opus", "api/claude-fable-5-2", "claude-fable-5-1", "api/claude-fable-5-1"};
+	static ref TStringArray s_AnthropicLabels = {"Sonnet (auto)", "Haiku (auto)", "Opus (auto)", "Haiku 5.5", "Sonnet 5.6", "Opus 5.6", "Fable 5.2", "Haiku 5.5 API", "Sonnet 5.6 API", "Opus 5.6 API", "Fable 5.2 API", "Fable 5.1", "Fable 5.1 API"};
+	static ref TStringArray s_OpenAIModels = {"openai/gpt-6-luna", "openai/gpt-5.6-luna", "openai/gpt-5.6-terra", "openai/gpt-5.6-sol", "openai/gpt-5.5", "openai/gpt-5.4-mini", "openai/gpt-6.1-terra"};
+	static ref TStringArray s_OpenAILabels = {"GPT-6 Luna", "GPT-5.6 Luna", "GPT-5.6 Terra", "GPT-5.6 Sol", "GPT-5.5", "GPT-5.4 mini", "GPT-6.1 Terra"};
+	static ref TStringArray s_GoogleModels = {"google/gemini-4-hydrogen", "google/gemini-4-neon", "google/gemini-4-carbon", "google/gemini-3.5-flash-lite"};
+	static ref TStringArray s_GoogleLabels = {"Gemini 4 Hydrogen", "Gemini 4 Neon", "Gemini 4 Carbon", "Gemini 3.5 Flash-Lite"};
+	static ref TStringArray s_XaiModels = {"xai/grok-4.7"};
+	static ref TStringArray s_XaiLabels = {"Grok 4.7"};
 	static ref TStringArray s_LocalModels = {"local/gemma-4-E4B-it"};
-	static ref TStringArray s_LocalLabels = {"Gemma local"};
-	// default laesst den CLI sein Kontostandardmodell waehlen (kein Modellzwang).
-	// Eigene IDs: run_agent --model <provider>/<id> oder Arena-Roster/Request.
-	// learn.chatgpt.com/docs/models: Luna/Terra/Sol und Astra im Codex CLI.
-	static ref TStringArray s_CodexModels = {"codex/default", "codex/gpt-5.6-luna", "codex/gpt-5.6-terra", "codex/gpt-5.6-sol", "codex/gpt-6-astra"};
-	static ref TStringArray s_CodexLabels = {"CLI default", "5.6 Luna", "5.6 Terra", "5.6 Sol", "6 Astra"};
+	static ref TStringArray s_LocalLabels = {"Gemma 4 E4B"};
+	static ref TStringArray s_CodexModels = {"codex/default", "codex/gpt-6-luna", "codex/gpt-6.1-terra", "codex/gpt-6.2-sol", "codex/gpt-6.3-astra"};
+	static ref TStringArray s_CodexLabels = {"CLI default", "GPT-6 Luna", "GPT-6.1 Terra", "GPT-6.2 Sol", "GPT-6.3 Astra"};
 	// Gemini CLI 0.58.0 model catalog and geminicli.com/docs/reference/configuration/.
 	// Personal Google login was retired 2026-06-18; selecting a model does not
 	// grant access. Existing eligible Code Assist accounts use the same IDs.
 	static ref TStringArray s_GeminiCliModels = {"gemini-cli/default", "gemini-cli/flash", "gemini-cli/pro", "gemini-cli/flash-lite", "gemini-cli/gemini-3.5-flash", "gemini-cli/gemini-3.1-pro-preview", "gemini-cli/gemini-3-flash-preview", "gemini-cli/gemini-3.1-flash-lite", "gemini-cli/gemini-2.5-pro", "gemini-cli/gemini-2.5-flash"};
 	static ref TStringArray s_GeminiCliLabels = {"CLI default", "Flash (auto)", "Pro (auto)", "Flash-Lite (auto)", "3.5 Flash", "3.1 Pro preview", "3 Flash preview", "3.1 Flash-Lite", "2.5 Pro", "2.5 Flash"};
-	// 2026-09-08: docs.mistral.ai/vibe/code/cli/configuration (API-Aliases).
-	static ref TStringArray s_MistralModels = {"mistral/mistral-small-latest", "mistral/ministral-3b-latest", "mistral/ministral-8b-latest", "mistral/ministral-14b-latest", "mistral/mistral-large-latest", "mistral/mistral-medium-latest"};
-	static ref TStringArray s_MistralLabels = {"Small (latest)", "Ministral 3B", "Ministral 8B", "Ministral 14B", "Large (latest)", "Medium (latest)"};
-	// platform.kimi.ai/docs/models: K2.5 und moonshot-v1 seit 2026-08-31 retired.
-	static ref TStringArray s_MoonshotModels = {"moonshot/kimi-k2.6", "moonshot/kimi-k3", "moonshot/kimi-k2.7-code", "moonshot/kimi-k2.7-code-highspeed"};
-	static ref TStringArray s_MoonshotLabels = {"Kimi K2.6", "Kimi K3", "K2.7 Code", "K2.7 Highspeed"};
-	// 2026-09-08: IDs durch den installierten CLI-Katalog `agy models` bestaetigt.
-	// Index 9 angehaengt; Gemini CLI und alle bisherigen Provider bleiben erhalten.
-	static ref TStringArray s_AntigravityModels = {"antigravity/default", "antigravity/gemini-3.8-flash-high", "antigravity/gemini-3.8-flash-medium", "antigravity/gemini-3.8-flash-low", "antigravity/gemini-3.7-flash-high", "antigravity/gemini-3.7-flash-medium", "antigravity/gemini-3.7-flash-low", "antigravity/gemini-3.6-flash-high", "antigravity/gemini-3.6-flash-medium", "antigravity/gemini-3.6-flash-low", "antigravity/gemini-3.1-pro-high", "antigravity/gemini-3.1-pro-low", "antigravity/claude-sonnet-4-6", "antigravity/claude-opus-4-6-thinking", "antigravity/gpt-oss-120b-medium"};
-	static ref TStringArray s_AntigravityLabels = {"CLI default", "Gemini 3.8 Flash (High)", "Gemini 3.8 Flash (Medium)", "Gemini 3.8 Flash (Low)", "Gemini 3.7 Flash (High)", "Gemini 3.7 Flash (Medium)", "Gemini 3.7 Flash (Low)", "Gemini 3.6 Flash (High)", "Gemini 3.6 Flash (Medium)", "Gemini 3.6 Flash (Low)", "Gemini 3.1 Pro (High)", "Gemini 3.1 Pro (Low)", "Claude Sonnet 4.6 (Thinking)", "Claude Opus 4.6 (Thinking)", "GPT-OSS 120B (Medium)"};
+	static ref TStringArray s_MistralModels = {"mistral/mistral-small-latest", "mistral/ministral-3b-latest", "mistral/ministral-8b-latest", "mistral/ministral-14b-latest", "mistral/mistral-large"};
+	static ref TStringArray s_MistralLabels = {"Small 4", "Ministral 3B", "Ministral 8B", "Ministral 14B", "Large 4"};
+	static ref TStringArray s_MoonshotModels = {"moonshot/kimi-k3.1-pro", "moonshot/kimi-k3.1-pro-highspeed", "moonshot/kimi-k3"};
+	static ref TStringArray s_MoonshotLabels = {"Kimi K3.1 Pro", "Kimi K3.1 Pro Highspeed", "Kimi K3"};
+	static ref TStringArray s_AntigravityModels = {"antigravity/default", "antigravity/gemini-4-hydrogen-low", "antigravity/gemini-4-hydrogen-medium", "antigravity/gemini-4-hydrogen-high", "antigravity/gemini-4-hydrogen-xhigh", "antigravity/gemini-4-neon-low", "antigravity/gemini-4-neon-medium", "antigravity/gemini-4-neon-high", "antigravity/gemini-4-neon-xhigh", "antigravity/gemini-4-carbon-low", "antigravity/gemini-4-carbon-medium", "antigravity/gemini-4-carbon-high", "antigravity/claude-sonnet-5-5-low", "antigravity/claude-sonnet-5-5-medium", "antigravity/claude-sonnet-5-5-high", "antigravity/claude-opus-5-5-low", "antigravity/claude-opus-5-5-medium", "antigravity/claude-opus-5-5-high", "antigravity/gemini-helium-low", "antigravity/gemini-helium-medium", "antigravity/gemini-helium-high", "antigravity/gemini-helium-xhigh"};
+	static ref TStringArray s_AntigravityLabels = {"CLI default", "Gemini 4 Hydrogen / Low", "Gemini 4 Hydrogen / Medium", "Gemini 4 Hydrogen / High", "Gemini 4 Hydrogen / XHigh", "Gemini 4 Neon / Low", "Gemini 4 Neon / Medium", "Gemini 4 Neon / High", "Gemini 4 Neon / XHigh", "Gemini 4 Carbon / Low", "Gemini 4 Carbon / Medium", "Gemini 4 Carbon / High", "Sonnet 5.5 / Low", "Sonnet 5.5 / Medium", "Sonnet 5.5 / High", "Opus 5.5 / Low", "Opus 5.5 / Medium", "Opus 5.5 / High", "Gemini Helium / low", "Gemini Helium / medium", "Gemini Helium / high", "Gemini Helium / xhigh"};
+
+	static ref TStringArray s_DeepSeekModels = {"deepseek/deepseek-flash", "deepseek/deepseek-v4-pro"};
+	static ref TStringArray s_DeepSeekLabels = {"V4.1 Flash", "V4 Pro"};
 
 	// Backend-IDs bzw. Anzeige-Labels der Modelle eines Providers (Index in s_Providers).
 	static TStringArray ProviderModelIds(int p)
@@ -438,6 +445,7 @@ class IsuArenaMenu extends UIScriptedMenu
 		if (p == 7) return s_MistralModels;
 		if (p == 8) return s_MoonshotModels;
 		if (p == 9) return s_AntigravityModels;
+		if (p == 10) return s_DeepSeekModels;
 		return s_AnthropicModels;
 	}
 	static TStringArray ProviderModelLabels(int p)
@@ -451,6 +459,7 @@ class IsuArenaMenu extends UIScriptedMenu
 		if (p == 7) return s_MistralLabels;
 		if (p == 8) return s_MoonshotLabels;
 		if (p == 9) return s_AntigravityLabels;
+		if (p == 10) return s_DeepSeekLabels;
 		return s_AnthropicLabels;
 	}
 
@@ -628,6 +637,8 @@ class IsuArenaMenu extends UIScriptedMenu
 	protected ImageWidget m_StatusDot;
 	protected ImageWidget m_StatusPill;
 	protected TextWidget m_CostText;
+	protected TextWidget m_ActiveSummary;
+	protected TextWidget m_RosterNote;
 	protected TextWidget m_ModeNote;
 	protected ImageWidget m_Background;      // Klick darauf schliesst offene Listen
 	protected string m_LastStatusRaw;        // Dirty-Check: Update() nur bei Aenderung
@@ -680,6 +691,7 @@ class IsuArenaMenu extends UIScriptedMenu
 		CheckPair("MistralModels/Labels", s_MistralModels.Count(), s_MistralLabels.Count());
 		CheckPair("MoonshotModels/Labels", s_MoonshotModels.Count(), s_MoonshotLabels.Count());
 		CheckPair("AntigravityModels/Labels", s_AntigravityModels.Count(), s_AntigravityLabels.Count());
+		CheckPair("DeepSeekModels/Labels", s_DeepSeekModels.Count(), s_DeepSeekLabels.Count());
 		CheckPair("VoiceNames/Labels", s_VoiceNames.Count(), s_VoiceLabels.Count());
 		CheckPair("LangCodes/Labels", s_LangCodes.Count(), s_LangLabels.Count());
 		CheckPair("PersonaKeys/Labels", s_PersonaKeys.Count(), s_PersonaLabels.Count());
@@ -725,6 +737,8 @@ class IsuArenaMenu extends UIScriptedMenu
 		m_StatusDot = ImageWidget.Cast(layoutRoot.FindAnyWidget("StatusDot"));
 		m_StatusPill = ImageWidget.Cast(layoutRoot.FindAnyWidget("StatusPill"));
 		m_CostText = TextWidget.Cast(layoutRoot.FindAnyWidget("CostText"));
+		m_ActiveSummary = TextWidget.Cast(layoutRoot.FindAnyWidget("ActiveSummary"));
+		m_RosterNote = TextWidget.Cast(layoutRoot.FindAnyWidget("RosterNote"));
 		m_ModeNote = TextWidget.Cast(layoutRoot.FindAnyWidget("ModeNote"));
 
 		// Globale Dropdowns (Slot -1). Lange Listen (Tasten) zweispaltig.
@@ -1027,7 +1041,7 @@ class IsuArenaMenu extends UIScriptedMenu
 	{
 		TStringArray a = new TStringArray();
 		for (int i = 0; i < s_IdleValues.Count(); i++)
-			a.Insert(s_IdleValues[i].ToString() + "s");
+			a.Insert(s_IdleValues[i].ToString() + " s");
 		return a;
 	}
 
@@ -1074,7 +1088,7 @@ class IsuArenaMenu extends UIScriptedMenu
 	{
 		foreach (string key, IsuAgentTag t : IsuNametagStore.s_Agents)
 		{
-			if (t && t.name == name)
+			if (t && t.name == name && !IsuNametagStore.IsStale(t, GetGame().GetTime()))
 				return t;
 		}
 		return null;
@@ -1082,7 +1096,7 @@ class IsuArenaMenu extends UIScriptedMenu
 
 	// Live-Spalte: HP + Taetigkeit aus dem Nametag-Store (dieselbe Quelle wie
 	// Namensschilder/Squad-HUD, kein zusaetzlicher RPC-Verkehr). Kein Eintrag
-	// im Store = (noch) nicht gespawnt -> der UpdateLabels-Text bleibt stehen.
+	// im Store: alte HP und Taetigkeit nicht als aktuelle Werte anzeigen.
 	protected void UpdateLiveCells()
 	{
 		if (!m_Rows)
@@ -1099,7 +1113,17 @@ class IsuArenaMenu extends UIScriptedMenu
 			if (tag)
 			{
 				row.m_Live.SetText(tag.hp.ToString() + " HP  " + ActionVerb(tag.actionId));
-				row.m_Live.SetColor(ARGBF(1.0, s_ColR[idx], s_ColG[idx], s_ColB[idx]));
+				int liveColor = ARGB(255, 97, 228, 195);
+				if (tag.hp <= 30)
+					liveColor = ARGB(255, 255, 139, 128);
+				else if (tag.hp <= 60)
+					liveColor = ARGB(255, 255, 202, 110);
+				row.m_Live.SetColor(liveColor);
+			}
+			else
+			{
+				row.m_Live.SetText(IsuUiText.Choose("Ready", "Bereit"));
+				row.m_Live.SetColor(ARGB(255, 171, 195, 200));
 			}
 		}
 	}
@@ -1146,11 +1170,11 @@ class IsuArenaMenu extends UIScriptedMenu
 				cost.Replace("bekannt", "known");
 			}
 			if (m_CostText)
-				m_CostText.SetText(IsuUiText.Choose("Cost: ", "Kosten: ") + cost);
+				m_CostText.SetText(cost);
 			disp = disp.Substring(0, ci);
 		}
 		else if (m_CostText)
-			m_CostText.SetText(IsuUiText.Choose("Cost: --", "Kosten: --"));
+			m_CostText.SetText(IsuUiText.Choose("No cost recorded yet", "Noch keine Kosten erfasst"));
 		if (disp == "")
 			disp = IsuUiText.Choose("Ready", "Bereit");
 		disp.Replace("RUNNING", IsuUiText.Choose("RUNNING", "LÄUFT"));
@@ -1160,19 +1184,17 @@ class IsuArenaMenu extends UIScriptedMenu
 		disp.Replace("ERROR", IsuUiText.Choose("ERROR", "FEHLER"));
 		disp.Replace("ABORTED", IsuUiText.Choose("ABORTED", "ABGEBROCHEN"));
 		disp.Replace("WAIT", IsuUiText.Choose("WAIT", "WARTE"));
-		if (disp.LengthUtf8() > 35)
-			disp = disp.SubstringUtf8(0, 32) + "...";
-		m_StatusText.SetText(disp);
+		IsuCommandText.Fit(m_StatusText, disp);
 
-		int dotCol = ARGB(255, 145, 157, 145);
-		int pillCol = ARGB(255, 27, 36, 32);
-		int txtCol = ARGB(255, 217, 225, 209);
+		int dotCol = ARGB(255, 171, 195, 200);
+		int pillCol = ARGB(255, 21, 33, 37);
+		int txtCol = ARGB(255, 222, 237, 241);
 
 		if (raw.IndexOf("RUNNING") > -1)
 		{
-			dotCol = ARGB(255, 182, 213, 154);
-			pillCol = ARGB(255, 39, 53, 36);
-			txtCol = ARGB(255, 182, 213, 154);
+			dotCol = ARGB(255, 97, 228, 195);
+			pillCol = ARGB(255, 21, 60, 59);
+			txtCol = ARGB(255, 97, 228, 195);
 		}
 		else if (raw.IndexOf("ERROR") > -1 || raw.IndexOf("ABORTED") > -1)
 		{
@@ -1308,12 +1330,12 @@ class IsuArenaMenu extends UIScriptedMenu
 	{
 		if (!button)
 			return;
-		int bgCol = ARGB(255, 27, 36, 32);
-		int textCol = ARGB(255, 145, 157, 145);
+		int bgCol = ARGB(255, 21, 33, 37);
+		int textCol = ARGB(255, 171, 195, 200);
 		if (active)
 		{
-			bgCol = ARGB(255, 43, 59, 39);
-			textCol = ARGB(255, 182, 213, 154);
+			bgCol = ARGB(255, 21, 67, 63);
+			textCol = ARGB(255, 97, 228, 195);
 		}
 		ImageWidget bg = ButtonBackground(button);
 		if (bg)
@@ -1336,11 +1358,11 @@ class IsuArenaMenu extends UIScriptedMenu
 			return;
 		}
 		if (button == m_BtnStart)
-			bg.SetColor(ARGB(255, 204, 230, 180));
+			bg.SetColor(ARGB(255, 147, 245, 220));
 		else if (button == m_BtnStop || button.GetName() == "BtnRemove")
-			bg.SetColor(ARGB(255, 73, 46, 40));
+			bg.SetColor(ARGB(255, 94, 47, 49));
 		else
-			bg.SetColor(ARGB(255, 54, 70, 47));
+			bg.SetColor(ARGB(255, 41, 90, 94));
 	}
 
 	override bool OnMouseEnter(Widget w, int x, int y)
@@ -1386,6 +1408,138 @@ class IsuArenaMenu extends UIScriptedMenu
 		return super.OnFocusLost(w, x, y);
 	}
 
+	// Der Client zeigt nur Variablennamen. Schluessel und Pruefung bleiben
+	// beim Supervisor. Die Modell-ID entscheidet auch beim Mischanbieter Anthropic.
+	protected string ModelKeyName(string id)
+	{
+		if (id.IndexOf("api/") == 0) return "ANTHROPIC_API_KEY";
+		if (id.IndexOf("openai/") == 0) return "OPENAI_API_KEY";
+		if (id.IndexOf("google/") == 0) return "GEMINI_API_KEY / GOOGLE_API_KEY";
+		if (id.IndexOf("xai/") == 0) return "XAI_API_KEY";
+		if (id.IndexOf("mistral/") == 0) return "MISTRAL_API_KEY";
+		if (id.IndexOf("moonshot/") == 0) return "MOONSHOT_API_KEY";
+		if (id.IndexOf("deepseek/") == 0) return "DEEPSEEK_API_KEY";
+		return "";
+	}
+
+	protected void GuideText(Widget guide, string field, string value)
+	{
+		TextWidget label = TextWidget.Cast(guide.FindAnyWidget(field));
+		if (label)
+			label.SetText(value);
+	}
+
+	protected void UpdateSoloGuide(string id)
+	{
+		Widget guide = layoutRoot.FindAnyWidget("SoloGuide");
+		if (!guide)
+			return;
+		guide.Show(s_VisibleSlots.Count() == 1);
+		if (s_VisibleSlots.Count() != 1)
+			return;
+
+		string access = "Claude Code";
+		string note = IsuUiText.Choose("Uses the account signed in on the server.", "Nutzt die Anmeldung auf dem Server.");
+		string keyName = ModelKeyName(id);
+		if (id == "")
+		{
+			access = IsuUiText.Choose("AI off", "KI aus");
+			note = IsuUiText.Choose("Switch AI on to edit the model.", "KI einschalten, um das Modell zu wählen.");
+		}
+		else if (keyName != "")
+		{
+			access = keyName;
+			note = IsuUiText.Choose("The server needs this key. API usage is billed separately.", "Der Server braucht diesen Schlüssel. API-Nutzung kostet extra.");
+		}
+		else if (id.IndexOf("codex/") == 0)
+			access = "Codex CLI";
+		else if (id.IndexOf("antigravity/") == 0)
+			access = "Antigravity CLI";
+		else if (id.IndexOf("gemini-cli/") == 0)
+		{
+			access = "Gemini CLI";
+			note = IsuUiText.Choose("Without Code Assist enabled, the server uses Antigravity.", "Ohne freigeschaltetes Code Assist nutzt der Server Antigravity.");
+		}
+		else if (id.IndexOf("local/") == 0)
+		{
+			access = "Gemma 4 E4B";
+			note = IsuUiText.Choose("Runs locally on the server via llama-server.", "Läuft über llama-server lokal auf dem Server.");
+		}
+		GuideText(guide, "SoloAccess", access);
+		GuideText(guide, "SoloAccessNote", note);
+		string routine = IsuUiText.Choose("Between model turns", "Zwischen den Modellzügen");
+		string detail = IsuUiText.Choose("The survivor checks food, water and clothing without a model call.", "Der NPC prüft Essen, Wasser und Kleidung ohne Modellanfrage.");
+		if (s_Mode == 2)
+			detail = IsuUiText.Choose("The survivor can also explore nearby and revisit known wells.", "Der NPC erkundet die Umgebung und sucht bekannte Brunnen wieder auf.");
+		if (s_Mode == 1 || id == "")
+		{
+			routine = IsuUiText.Choose("Off", "Aus");
+			detail = IsuUiText.Choose("Local survival runs in co-op and free survival when AI is on.", "Lokale Versorgung läuft bei aktiver KI in Koop und im freien Überleben.");
+		}
+		GuideText(guide, "SoloRoutine", routine);
+		GuideText(guide, "SoloRoutineNote", detail);
+	}
+
+	// Nur eingeschaltete, sichtbare Slots zaehlen. Keine Kostenschaetzung:
+	// auch ohne USD-Rueckmeldung ist eine API-Auswahl abrechenbar.
+	protected void UpdateRosterSummary()
+	{
+		int active = 0;
+		int api = 0;
+		string selectedId = "";
+		for (int v = 0; v < s_VisibleSlots.Count(); v++)
+		{
+			int slot = s_VisibleSlots[v];
+			if (!s_Enabled[slot])
+				continue;
+			active++;
+			TStringArray ids = ProviderModelIds(s_ProviderIdx[slot]);
+			selectedId = ids.Get(ClampIdx(s_ModelIdx[slot], ids.Count()));
+			if (ModelKeyName(selectedId) != "")
+				api++;
+		}
+		UpdateSoloGuide(selectedId);
+		if (m_ActiveSummary)
+		{
+			string summary = active.ToString() + IsuUiText.Choose(" of ", " von ") + s_VisibleSlots.Count().ToString();
+			int summaryColor = ARGB(255, 236, 246, 245);
+			if (api > 0)
+			{
+				summary = summary + "    /    " + api.ToString() + IsuUiText.Choose(" billed via API", " mit API-Kosten");
+				summaryColor = ARGB(255, 255, 202, 110);
+			}
+			if (active == 0)
+			{
+				summary = IsuUiText.Choose("Enable a survivor to start.", "Zum Starten einen Überlebenden aktivieren.");
+				summaryColor = ARGB(255, 255, 139, 128);
+			}
+			m_ActiveSummary.SetText(summary);
+			m_ActiveSummary.SetColor(summaryColor);
+		}
+		if (m_RosterNote && s_VisibleSlots.Count() > 3)
+			m_RosterNote.SetText(IsuUiText.Choose("Scroll through the group to edit all survivors.", "Im Gruppenbereich scrollen, um alle NPCs zu bearbeiten."));
+		else if (m_RosterNote)
+			m_RosterNote.SetText(IsuUiText.Choose("Switching AI off keeps the current settings.", "Beim Ausschalten der KI bleiben die Einstellungen erhalten."));
+		if (m_BtnAddNpc)
+		{
+			bool full = s_VisibleSlots.Count() >= SlotCount();
+			if (full)
+				m_BtnAddNpc.SetText(IsuUiText.Choose("GROUP FULL", "GRUPPE VOLL"));
+			else
+				m_BtnAddNpc.SetText(IsuUiText.Choose("+ ADD SURVIVOR", "+ NPC HINZUFÜGEN"));
+			SetButtonActive(m_BtnAddNpc, !full);
+		}
+		ImageWidget startBg = ButtonBackground(m_BtnStart);
+		if (startBg)
+		{
+			int startColor = ARGB(255, 97, 228, 195);
+			if (active == 0)
+				startColor = ARGB(255, 132, 151, 156);
+			startBg.SetColor(startColor);
+			startBg.SetUserID(startColor);
+		}
+	}
+
 	protected void UpdateLabels()
 	{
 		if (m_Rows)
@@ -1396,6 +1550,14 @@ class IsuArenaMenu extends UIScriptedMenu
 				if (!row)
 					continue;
 				int idx = row.m_Slot;
+				if (row.m_BtnRemove)
+				{
+					bool canRemove = s_VisibleSlots.Count() > 1;
+					row.m_BtnRemove.Show(canRemove);
+					ImageWidget removeBg = ButtonBackground(row.m_BtnRemove);
+					if (removeBg)
+						removeBg.Show(canRemove);
+				}
 				string state = IsuUiText.Choose("OFF", "AUS");
 				if (s_Enabled[idx])
 					state = IsuUiText.Choose("ON", "AN");
@@ -1404,9 +1566,9 @@ class IsuArenaMenu extends UIScriptedMenu
 				SetButtonActive(row.m_BtnAgent, s_Enabled[idx]);
 				// Dropdown-Koepfe der Zeile ausgrauen, wenn der Slot OFF ist
 				// (Klicks sind dann in OnClick gesperrt).
-				int headCol = ARGB(255, 231, 236, 225);
+				int headCol = ARGB(255, 236, 246, 245);
 				if (!s_Enabled[idx])
-					headCol = ARGB(255, 109, 121, 110);
+					headCol = ARGB(255, 141, 159, 163);
 				if (row.m_DdProvider)
 					row.m_DdProvider.SetHeadTextColor(headCol);
 				if (row.m_DdModel)
@@ -1424,11 +1586,11 @@ class IsuArenaMenu extends UIScriptedMenu
 					if (row.m_Accent)
 						row.m_Accent.SetColor(ARGBF(1.0, s_ColR[idx], s_ColG[idx], s_ColB[idx]));
 					if (row.m_Card)
-						row.m_Card.SetColor(ARGB(255, 27, 36, 32));
+						row.m_Card.SetColor(ARGB(255, 21, 33, 37));
 					if (row.m_Live)
 					{
 						row.m_Live.SetText(IsuUiText.Choose("Ready", "Bereit"));
-						row.m_Live.SetColor(ARGBF(1.0, s_ColR[idx], s_ColG[idx], s_ColB[idx]));
+						row.m_Live.SetColor(ARGB(255, 171, 195, 200));
 					}
 				}
 				else
@@ -1436,16 +1598,18 @@ class IsuArenaMenu extends UIScriptedMenu
 					if (row.m_Accent)
 						row.m_Accent.SetColor(ARGBF(0.35, s_ColR[idx], s_ColG[idx], s_ColB[idx]));
 					if (row.m_Card)
-						row.m_Card.SetColor(ARGB(255, 20, 28, 24));
+						row.m_Card.SetColor(ARGB(255, 16, 25, 30));
 					if (row.m_Live)
 					{
 						row.m_Live.SetText(IsuUiText.Choose("Inactive", "Inaktiv"));
-						row.m_Live.SetColor(ARGB(255, 109, 121, 110));
+						row.m_Live.SetColor(ARGB(255, 141, 159, 163));
 					}
 				}
 			}
 		}
 
+		UpdateRosterSummary();
+		UpdateLiveCells();
 		if (m_BtnMode)
 		{
 			if (s_Mode == 1)
@@ -1460,7 +1624,7 @@ class IsuArenaMenu extends UIScriptedMenu
 			if (s_Mode == 1)
 				m_ModeNote.SetText(IsuUiText.Choose("Every survivor for themselves. Only one remains.", "Jeder gegen jeden. Nur einer bleibt."));
 			else if (s_Mode == 2)
-				m_ModeNote.SetText(IsuUiText.Choose("Own goals. Everyone fights to survive.", "Eigene Ziele. Jeder kämpft ums Überleben."));
+				m_ModeNote.SetText(IsuUiText.Choose("One life per survivor. No respawning.", "Jeder hat ein Leben. Kein Wiedereinstieg."));
 			else
 				m_ModeNote.SetText(IsuUiText.Choose("Start together and survive as a team.", "Gemeinsam starten und als Team überleben."));
 		}
@@ -1648,6 +1812,11 @@ class IsuArenaMenu extends UIScriptedMenu
 		{
 			case DD_PROVIDER:
 			{
+				if (s_ProviderIdx[slot] == sel)
+				{
+					dd.SelectByItem(sel);
+					return true;
+				}
 				s_ProviderIdx[slot] = sel;
 				s_ModelIdx[slot] = 0;
 				dd.SelectByItem(sel);
@@ -1655,11 +1824,13 @@ class IsuArenaMenu extends UIScriptedMenu
 				IsuArenaRow prow = RowForSlot(slot);
 				if (prow && prow.m_DdModel)
 					prow.m_DdModel.Rebuild(ProviderModelLabels(sel), 0);
+				UpdateRosterSummary();
 				return true;
 			}
 			case DD_MODEL:
 			{
 				s_ModelIdx[slot] = sel;
+				UpdateRosterSummary();
 				dd.SelectByItem(sel);
 				return true;
 			}
@@ -1752,6 +1923,7 @@ class IsuArenaMenu extends UIScriptedMenu
 		// ersetzt die Default-Koordinate je Karte durch ihren Landpunkt).
 		if (w == m_BtnCamp && button == MouseState.RIGHT)
 		{
+			CloseAllDropdowns();
 			s_CampX = 4233.7;
 			s_CampZ = 8512.2;
 			IsuArenaStatusStore.s_Text = IsuUiText.Choose("Camp reset to map default.", "Lager auf Kartenstandard gesetzt.");
@@ -1763,6 +1935,8 @@ class IsuArenaMenu extends UIScriptedMenu
 
 	override bool OnClick(Widget w, int x, int y, int button)
 	{
+		if (button != MouseState.LEFT)
+			return true;
 		if (!m_All)
 			return super.OnClick(w, x, y, button);
 		// Dropdown-Koepfe: oeffnen/schliessen (immer nur einer offen, alle teilen

@@ -12,6 +12,8 @@ import threading
 import time
 import uuid
 
+import camp
+
 _SERVER_DIR = os.environ.get("DAYZ_SERVER_DIR", r"C:\Program Files (x86)\Steam\steamapps\common\DayZServer")
 DEFAULT_PROFILE = os.path.join(_SERVER_DIR, "profiles")
 
@@ -221,6 +223,16 @@ class Bridge:
                 time.sleep(0.2)
         return None
 
+    def has_recent_state(self, max_age=5.0) -> bool:
+        try:
+            return abs(time.time() - os.path.getmtime(self.state_file)) <= max_age
+        except OSError:
+            return False
+
+    def recent_state(self, max_age=5.0) -> dict | None:
+        """One recent sensor reading for speech, without blocking on a new tick."""
+        return self.read_state() if self.has_recent_state(max_age) else None
+
     def state_fresh(self) -> dict | None:
         """Zwei Snapshots vergleichen: läuft die Bridge (steigt seq)?"""
         s1 = self.read_state()
@@ -276,10 +288,31 @@ class Bridge:
                 time.sleep(0.3)
 
             os.makedirs(self.dir, exist_ok=True)
-            tmp = self.cmd_file + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(payload, f, indent=2)
-            os.replace(tmp, self.cmd_file)
+            # Runner und Werkzeugserver sind verschiedene Prozesse. Beide
+            # können die Mailbox im selben Moment frei sehen. Eine bereits
+            # veröffentlichte Nachricht darf der zweite Sender nie ersetzen.
+            tmp = f"{self.cmd_file}.{cmd_id}.tmp"
+            try:
+                with open(tmp, "x", encoding="utf-8") as f:
+                    json.dump(payload, f, indent=2)
+                while True:
+                    try:
+                        if os.name == "nt":
+                            os.rename(tmp, self.cmd_file)  # Windows refuses overwrite
+                        else:
+                            os.link(tmp, self.cmd_file)
+                        break
+                    except FileExistsError:
+                        if time.monotonic() >= deadline or extra.get("expected_id"):
+                            raise TimeoutError("Ein anderer Auftrag belegt die Mailbox.") from None
+                        time.sleep(.1)
+                        if self.died_since_start():
+                            raise RuntimeError(DEATH_TEXT)
+            finally:
+                try:
+                    os.unlink(tmp)
+                except FileNotFoundError:
+                    pass
             return cmd_id
 
     def wait_status(self, cmd_id: str, timeout: float = 700.0,
@@ -402,8 +435,35 @@ def _compass(dx: float, dz: float) -> str:
     return dirs[int((angle + 22.5) % 360 // 45)]
 
 
+def squad_members(own_id, state, now, max_age=15.0):
+    """All readers use the same map, uptime and identity checks."""
+    try:
+        with open(SQUAD_STATE_FILE, encoding="utf-8", errors="replace") as f:
+            data = json.load(f)
+        age = now - float(data["t"])
+        if not -1 <= age <= max_age:
+            return [], 0
+        agents = [a for a in data["agents"] if isinstance(a, dict)]
+        world = ((state or {}).get("world") or {}).get("map_id")
+        # Preserve the text interface for readers without world metadata.
+        if not world:
+            return agents, age
+        npc = state.get("npc") or {}
+        if npc.get("br_mode"):
+            return [], 0
+        agents = [a for a in agents if not a.get("online") or (
+            a.get("map_id") == world and not a.get("br_mode")
+            and abs(float(state["uptime"]) - float(a["uptime"])) <= 20)]
+        if any(a.get("id") == own_id and a.get("name") == npc.get("name")
+               and a.get("online") and a.get("spawned") and a.get("alive") for a in agents):
+            return agents, age
+    except (OSError, KeyError, TypeError, ValueError, AttributeError):
+        pass
+    return [], 0
+
+
 def squad_lines(own_id: str, px: float, pz: float, max_age: float = 15.0,
-                details: bool = False) -> str:
+                details: bool = False, *, state=None) -> str:
     """Live-Lage der Kameraden aus arena/squad_state.json (Schnittstelle C2).
 
     "" wenn die Datei fehlt/unlesbar ist oder älter als max_age Sekunden
@@ -419,12 +479,7 @@ def squad_lines(own_id: str, px: float, pz: float, max_age: float = 15.0,
     schreibt ("will: ..." bis 60 s, "dachte vor N s: ..." bis 180 s). Ohne
     das gingen sie beim Neuaufbau verloren (Review W3, Lücke C2/C9)."""
     try:
-        with open(SQUAD_STATE_FILE, "r", encoding="utf-8", errors="replace") as f:
-            payload = json.load(f)
-        file_age = time.time() - float(payload["t"])
-        if file_age > max_age:
-            return ""
-        agents = payload.get("agents") or []
+        agents, file_age = squad_members(own_id, state, time.time(), max_age)
         px = float(px)
         pz = float(pz)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -450,6 +505,8 @@ def squad_lines(own_id: str, px: float, pz: float, max_age: float = 15.0,
             ax = float(a.get("x", 0.0))
             az = float(a.get("z", 0.0))
             hp = float(a.get("health") or 0.0)
+            if not all(map(math.isfinite, (ax, az, hp))):
+                continue
         except (TypeError, ValueError):
             continue
         dx = ax - px
@@ -497,6 +554,11 @@ def _heat_label(heat: float) -> str:
     return "ok"
 
 
+def _sealed_flag(item):
+    """Enforce reserves 'sealed'. Accept the original fixture name as a fallback."""
+    return item.get("is_sealed", item.get("sealed"))
+
+
 def inventory_signature(state: dict | None) -> str:
     """Kompakte Kennung des Inventars (Classnames + Ladung) - ändert sie sich
     nicht, kann observe das Inventar als Einzeiler ausgeben (Token sparen)."""
@@ -510,9 +572,33 @@ def inventory_signature(state: dict | None) -> str:
         parent = it.get("parent") or ""
         hand = "1" if it.get("in_hands") else "0"
         safety = (it.get("food_stage"), it.get("liquid_safe"), it.get("food_safe"), it.get("frozen"),
-                  it.get("health"), it.get("worn"))
+                  it.get("health"), it.get("worn"), _sealed_flag(it))
         parts.append(f"{it.get('classname')}:{it.get('quantity', 0):.0f}:{parent}:{hand}:{safety}")
     return "|".join(sorted(parts))
+
+
+def _consumable_note(item, kind):
+    """Same short safety hints on the ground and after pickup, including old states."""
+    if kind not in ("food", "drink"):
+        return ""
+    details = []
+    stage = {1: "roh", 2: "gebraten", 3: "gekocht", 4: "getrocknet",
+             5: "VERBRANNT", 6: "VERDORBEN"}.get(item.get("food_stage"))
+    if stage:
+        details.append(stage)
+    if item.get("frozen"):
+        details.append("GEFROREN")
+    closed = _sealed_flag(item)
+    empty = item.get("quantity") == 0 and not closed
+    if closed:
+        details.append("verschlossen")
+    elif empty:
+        details.append("leer")
+    if kind == "food" and item.get("food_safe") in (False, 0):
+        details.append("NICHT SICHER ESSBAR")
+    if kind == "drink" and "liquid_safe" in item and not empty:
+        details.append("trinkbar" if item["liquid_safe"] in (True, 1) else "NICHT SICHER TRINKBAR")
+    return " (" + ", ".join(details) + ")" if details else ""
 
 
 _SUN_LABEL = {"day": "Tag", "dawn": "Morgendaemmerung",
@@ -611,8 +697,11 @@ def format_observation(state: dict | None, last_chat_id: int = 0,
 
     x = npc.get("pos_x", 0.0)
     z = npc.get("pos_z", 0.0)
+    from navigation import AXES
+    map_id = (state.get("world") or {}).get("map_id") or ""
     lines.append(f"DU: {npc.get('name') or 'Survivor'}")
     lines.append(f"POSITION: x={x:.0f} z={z:.0f} (Blick {npc.get('heading', 0):.0f} Grad)")
+    lines.append(f"{map_id} {AXES}".strip())
     if npc.get("following"):
         lines.append("STATUS: Du folgst gerade einem Spieler.")
     if npc.get("unconscious"):
@@ -692,20 +781,10 @@ def format_observation(state: dict | None, last_chat_id: int = 0,
                 lines.append(f"  - {cn} [ammo] ({qty:.0f} Schuss{where})"
                              f"{hand_marker}{stuck}")
             else:
-                details = []
-                stage_names = {1: "roh", 2: "gebraten", 3: "gekocht", 4: "getrocknet",
-                               5: "VERBRANNT", 6: "VERDORBEN"}
-                if it.get("food_stage") in stage_names:
-                    details.append(stage_names[it["food_stage"]])
-                if it.get("frozen"):
-                    details.append("GEFROREN")
-                if it.get("kind") == "food" and it.get("food_safe") is False:
-                    details.append("NICHT SICHER ESSBAR")
-                if it.get("kind") == "drink" and "liquid_safe" in it:
-                    details.append("trinkbar" if it["liquid_safe"] else "NICHT SICHER TRINKBAR")
-                safety_text = " (" + ", ".join(details) + ")" if details else ""
+                safety_text = _consumable_note(it, it.get("kind"))
+                amount = "" if _sealed_flag(it) else f" x{qty:.0f}"
                 lines.append(f"  - {it.get('classname')} [{it.get('kind')}]"
-                             f" x{qty:.0f}{safety_text}{hand_marker}{stuck}")
+                             f"{amount}{safety_text}{hand_marker}{stuck}")
         if not interesting:
             lines.append("  - (nur Kleidung)")
         # Kleidung als Einzeiler: getragen vs. lose im Gepäck. Details holt
@@ -746,15 +825,17 @@ def format_observation(state: dict | None, last_chat_id: int = 0,
             if e.get("name"):
                 name = f" '{e.get('name')}'"
             cargo = ""
-            if e.get("cargo", 0) > 0:
+            detail = camp.description(e)
+            if not detail and e.get("cargo", 0) > 0:
                 cargo = f" [enthaelt {e.get('cargo')}]"
-            extra = ""
+            extra = f" [{detail}]" if detail else ""
             if e.get("kind") == "garden":
                 extra += " [ERNTEREIF]" if e.get("harvestable") else " [waechst / abgeerntet]"
             if e.get("kind") == "item":
                 ik = e.get("item_kind") or ""
                 if ik:
                     extra += f" {{{ik}}}"
+                    extra += _consumable_note(e, ik)
                 if e.get("near"):
                     extra += f" (liegt bei {e.get('near')} - wohl dessen Ablage)"
             lines.append(f"  - {e.get('kind')}: {e.get('classname')}{name}"
@@ -763,6 +844,9 @@ def format_observation(state: dict | None, last_chat_id: int = 0,
             lines.append(f"  - ... und {len(nearby) - limit} weitere")
     else:
         lines.append("UMGEBUNG: nichts Auffaelliges in 100 m")
+
+    if compact and any(camp.description(e) for e in nearby[limit:]):
+        lines.append(camp.report(state))
 
     chat = [m for m in (state.get("chat") or []) if isinstance(m, dict)]
     if chat and max(m.get("id", 0) for m in chat) < last_chat_id:

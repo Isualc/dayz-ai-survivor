@@ -1,7 +1,36 @@
 // IsuVoice - Six direct commands around a shared target, matching the arena.
-// Only UI text is translated. Action IDs and the targeted command payload stay
-// unchanged. All layout coordinates are captured once; fitting uses screen
-// pixels explicitly so DayZ UI scaling is never applied a second time.
+// Action IDs and the targeted command payload stay unchanged. Both the wheel
+// and the squad HUD measure UTF-8 labels after fitting them to the screen.
+
+class IsuCommandText
+{
+	// Reserve the suffix (e.g. "(far)") even when a wide name needs truncation.
+	static void Fit(TextWidget label, string value, string suffix = "")
+	{
+		if (!label)
+			return;
+		label.SetText(value + suffix);
+		int width, height;
+		float available, lineHeight;
+		label.GetScreenSize(available, lineHeight);
+		label.GetTextSize(width, height);
+		if (width <= available || available <= 0)
+			return;
+		int low = 0;
+		int high = value.LengthUtf8();
+		while (low < high)
+		{
+			int middle = (low + high + 1) / 2;
+			label.SetText(value.SubstringUtf8(0, middle) + "..." + suffix);
+			label.GetTextSize(width, height);
+			if (width > available)
+				high = middle - 1;
+			else
+				low = middle;
+		}
+		label.SetText(value.SubstringUtf8(0, low) + "..." + suffix);
+	}
+}
 
 class IsuRadialMetric
 {
@@ -34,8 +63,8 @@ class IsuRadialMenu extends UIScriptedMenu
 
 	// Button-Reihenfolge muss zum Layout (BtnAct0..BtnAct5) passen.
 	static ref TStringArray s_Actions = {"follow", "halt", "comehere", "loot", "engage", "gotoaim"};
-	static const float BASE_W = 820.0;
-	static const float BASE_H = 620.0;
+	static const float BASE_W = 840.0;
+	static const float BASE_H = 500.0;
 
 	protected ButtonWidget m_Act0;
 	protected ButtonWidget m_Act1;
@@ -46,6 +75,8 @@ class IsuRadialMenu extends UIScriptedMenu
 	protected TextWidget m_Center;
 	protected TextWidget m_CenterNote;
 	protected ButtonWidget m_Close;
+	protected ImageWidget m_CloseBg;
+	protected TextWidget m_AimKey;
 	protected Widget m_Selector;
 	protected ref array<ref IsuRadialMetric> m_Metrics;
 	protected ref array<ImageWidget> m_ActionBgs;
@@ -56,6 +87,7 @@ class IsuRadialMenu extends UIScriptedMenu
 	protected int m_LastLanguageRevision = -1;
 	protected int m_Hovered = -1;
 	protected float m_UiScale = 1.0;
+	protected float m_DetailElapsed;
 
 	override Widget Init()
 	{
@@ -74,6 +106,8 @@ class IsuRadialMenu extends UIScriptedMenu
 		m_Center = TextWidget.Cast(layoutRoot.FindAnyWidget("RadialCenter"));
 		m_CenterNote = TextWidget.Cast(layoutRoot.FindAnyWidget("RadialTargetDetail"));
 		m_Close = ButtonWidget.Cast(layoutRoot.FindAnyWidget("BtnRadialClose"));
+		m_CloseBg = ImageWidget.Cast(layoutRoot.FindAnyWidget("RadialCloseBg"));
+		m_AimKey = TextWidget.Cast(layoutRoot.FindAnyWidget("KeyText5"));
 		m_Selector = layoutRoot.FindAnyWidget("Selector");
 		m_ActionBgs = new array<ImageWidget>();
 		m_ActionLabels = new array<TextWidget>();
@@ -91,7 +125,6 @@ class IsuRadialMenu extends UIScriptedMenu
 		if (createdRootW > 0)
 			designFactor = BASE_W / createdRootW;
 		CaptureMetrics(layoutRoot, 0, 0, designFactor);
-		RefreshLabels();
 		FitToScreen();
 
 		return layoutRoot;
@@ -153,7 +186,11 @@ class IsuRadialMenu extends UIScriptedMenu
 				text.SetTextExactSize(Math.Round(metric.textSize * m_UiScale));
 		}
 		if (m_Close)
+		{
 			m_Close.SetTextProportion(0.44);
+			m_Close.SetTextColor(m_Close.GetColor());
+		}
+		RefreshLabels();
 		HighlightSlice(m_Hovered);
 	}
 
@@ -168,7 +205,7 @@ class IsuRadialMenu extends UIScriptedMenu
 	{
 		if (idx == 0) return IsuUiText.Choose("Follow me", "Mir folgen");
 		if (idx == 1) return IsuUiText.Choose("Hold position", "Position halten");
-		if (idx == 2) return IsuUiText.Choose("Regroup", "Zu mir kommen");
+		if (idx == 2) return IsuUiText.Choose("Regroup", "Zu mir");
 		if (idx == 3) return IsuUiText.Choose("Find supplies", "Vorräte suchen");
 		if (idx == 4) return IsuUiText.Choose("Engage", "Angreifen");
 		if (s_HasAimItem) return IsuUiText.Choose("Pick up item", "Aufheben");
@@ -177,20 +214,41 @@ class IsuRadialMenu extends UIScriptedMenu
 
 	protected string ActionNote(int idx)
 	{
-		if (idx == 0) return IsuUiText.Choose("Stay close to you", "In deiner Nähe bleiben");
+		if (idx == 0) return IsuUiText.Choose("Stay close to me", "In meiner Nähe bleiben");
 		if (idx == 1) return IsuUiText.Choose("Stop and wait", "Anhalten und warten");
-		if (idx == 2) return IsuUiText.Choose("Move to your location", "Zu deiner Position laufen");
-		if (idx == 3) return IsuUiText.Choose("Search nearby loot", "Umgebung durchsuchen");
-		if (idx == 4) return IsuUiText.Choose("Attack nearby threats", "Gegner in der Nähe bekämpfen");
-		if (s_HasAimItem) return IsuUiText.Choose("The item you aimed at", "Anvisierten Gegenstand holen");
-		return IsuUiText.Choose("The point you aimed at", "Zum anvisierten Punkt");
+		if (idx == 2) return IsuUiText.Choose("Move to my position", "Zu meiner Position laufen");
+		if (idx == 3) return IsuUiText.Choose("Search the area", "Umgebung durchsuchen");
+		if (idx == 4) return IsuUiText.Choose("Face nearby threats", "Gegner in der Nähe");
+		if (s_HasAimItem) return IsuUiText.Choose("Collect marked item", "Markiertes Objekt holen");
+		return IsuUiText.Choose("Move to marked point", "Zum markierten Punkt");
 	}
 
-	protected string ShortLabel(string value, int limit)
+	protected bool HasDestination()
 	{
-		if (value.LengthUtf8() > limit)
-			return value.SubstringUtf8(0, limit - 3) + "...";
-		return value;
+		return s_HasAimItem || s_HasAimPos;
+	}
+
+	// The nearest recipient is resolved server-side at send time. Never guess a
+	// name for that mode. The aimed point and item are fixed when the menu opens.
+	protected string TargetDetail()
+	{
+		if (s_HasAimItem)
+			return IsuUiText.Choose("Item: ", "Objekt: ") + s_AimItemClass;
+		if (s_HasTarget)
+		{
+			string key = s_TargetLow.ToString() + "_" + s_TargetHigh.ToString();
+			IsuAgentTag tag;
+			if (IsuNametagStore.s_Agents.Find(key, tag) && !IsuNametagStore.IsStale(tag, GetGame().GetTime()) && tag.name != "")
+				return tag.hp.ToString() + "% HP   /   " + IsuSquadHud.ActionText(tag.actionId);
+			return IsuUiText.Choose("Direct command", "Direkter Befehl");
+		}
+		if (s_HasAimPos && GetGame().GetPlayer())
+		{
+			vector pos = GetGame().GetPlayer().GetPosition();
+			int distance = Math.Round(vector.Distance(pos, Vector(s_AimX, pos[1], s_AimZ)));
+			return IsuUiText.Choose("Marked point: ", "Zielpunkt: ") + distance.ToString() + " m";
+		}
+		return IsuUiText.Choose("Selected when you send", "Auswahl beim Senden");
 	}
 
 	protected void RefreshLabels()
@@ -199,9 +257,9 @@ class IsuRadialMenu extends UIScriptedMenu
 			return;
 		m_LastLanguageRevision = IsuUiText.s_Revision;
 		SetLabel("RadialTitle", "SURVIVOR / COMMANDS", "SURVIVOR / BEFEHLE");
-		SetLabel("RadialSubtitle", "Direct your group. Stay alive together.", "Führe deine Gruppe. Überlebt gemeinsam.");
-		SetLabel("RadialTargetLabel", "COMMAND TARGET", "BEFEHLSZIEL");
-		SetLabel("RadialHint", "Click a command   /   Esc to close", "Befehl anklicken   /   Esc zum Schließen");
+		SetLabel("RadialTargetLabel", "RECIPIENT", "EMPFÄNGER");
+		SetLabel("RadialHint", "Left-click or press 1-6 to send immediately.", "Linksklick oder Taste 1-6 sendet den Befehl sofort.");
+		SetLabel("RadialCancel", "ESC   Cancel", "ESC   Abbrechen");
 		for (int idx = 0; idx < 6; idx++)
 		{
 			if (m_ActionLabels[idx])
@@ -209,20 +267,27 @@ class IsuRadialMenu extends UIScriptedMenu
 			if (m_ActionNotes[idx])
 				m_ActionNotes[idx].SetText(ActionNote(idx));
 		}
-		if (m_Center)
+		if (!HasDestination())
 		{
-			if (s_HasTarget)
-				m_Center.SetText(ShortLabel(s_TargetName, 24));
-			else
-				m_Center.SetText(IsuUiText.Choose("Nearest survivor", "Nächster Überlebender"));
+			SetLabel("ActNote5", "Aim at a point first", "Erst Ziel anvisieren");
+			if (m_AimKey)
+			{
+				m_AimKey.SetText("-");
+				m_AimKey.SetColor(ARGB(255, 255, 202, 110));
+			}
 		}
-		if (m_CenterNote)
+		else if (m_AimKey)
 		{
-			if (s_HasAimItem)
-				m_CenterNote.SetText(IsuUiText.Choose("Item: ", "Objekt: ") + ShortLabel(s_AimItemClass, 28));
-			else
-				m_CenterNote.SetText(IsuUiText.Choose("One command. One clear objective.", "Ein Befehl. Ein klares Ziel."));
+			m_AimKey.SetText("6");
+			m_AimKey.SetColor(ARGB(255, 97, 228, 195));
 		}
+		if (m_Act5)
+			m_Act5.Enable(HasDestination());
+		string recipient = IsuUiText.Choose("Nearest survivor", "Nächster Überlebender");
+		if (s_HasTarget)
+			recipient = s_TargetName;
+		IsuCommandText.Fit(m_Center, recipient);
+		IsuCommandText.Fit(m_CenterNote, TargetDetail());
 	}
 
 	override void Update(float timeslice)
@@ -231,6 +296,12 @@ class IsuRadialMenu extends UIScriptedMenu
 		FitToScreen();
 		if (m_LastLanguageRevision != IsuUiText.s_Revision)
 			RefreshLabels();
+		m_DetailElapsed += timeslice;
+		if (m_DetailElapsed >= 0.5 && !s_HasAimItem)
+		{
+			m_DetailElapsed = 0;
+			IsuCommandText.Fit(m_CenterNote, TargetDetail());
+		}
 	}
 
 	override bool UseMouse()
@@ -273,27 +344,45 @@ class IsuRadialMenu extends UIScriptedMenu
 		return m_Act5;
 	}
 
-	// One quiet accent and a brighter surface identify the hovered command.
+	// Preserve the warning palette even on hover. The accent stripe also marks
+	// selection without relying on colour. Index 6 is the close button.
 	protected void HighlightSlice(int idx)
 	{
+		if (idx == 5 && !HasDestination())
+			idx = -1;
 		m_Hovered = idx;
 		if (!m_ActionBgs)
 			return;
+		if (m_CloseBg)
+		{
+			int closeColor = ARGB(255, 37, 52, 57);
+			if (idx == 6)
+				closeColor = ARGB(255, 21, 86, 79);
+			m_CloseBg.SetColor(closeColor);
+		}
 		for (int i = 0; i < 6; i++)
 		{
-			int bg = ARGB(255, 32, 42, 37);
-			int label = ARGB(255, 235, 239, 228);
-			int note = ARGB(255, 156, 174, 160);
+			int bg = ARGB(255, 37, 52, 57);
+			int label = ARGB(255, 236, 246, 245);
+			int note = ARGB(255, 171, 195, 200);
 			if (i == 4)
 			{
-				bg = ARGB(255, 48, 32, 29);
-				label = ARGB(255, 236, 177, 158);
+				bg = ARGB(255, 52, 30, 33);
+				label = ARGB(255, 255, 158, 145);
 			}
 			if (i == idx)
 			{
-				bg = ARGB(255, 56, 73, 46);
-				label = ARGB(255, 241, 247, 231);
-				note = ARGB(255, 199, 218, 183);
+				bg = ARGB(255, 21, 86, 79);
+				if (i == 4)
+					bg = ARGB(255, 114, 44, 44);
+				label = ARGB(255, 255, 255, 255);
+				note = ARGB(255, 222, 239, 240);
+			}
+			if (i == 5 && !HasDestination())
+			{
+				bg = ARGB(255, 24, 33, 38);
+				label = ARGB(255, 149, 166, 173);
+				note = ARGB(255, 255, 202, 110);
 			}
 			if (m_ActionBgs[i]) m_ActionBgs[i].SetColor(bg);
 			if (m_ActionLabels[i]) m_ActionLabels[i].SetColor(label);
@@ -304,6 +393,10 @@ class IsuRadialMenu extends UIScriptedMenu
 			m_Selector.Show(idx >= 0 && idx < 6);
 			if (idx >= 0 && idx < 6)
 			{
+				int accent = ARGB(255, 97, 228, 195);
+				if (idx == 4)
+					accent = ARGB(255, 255, 158, 145);
+				m_Selector.SetColor(accent);
 				float x, y, width, height;
 				ActButton(idx).GetScreenPos(x, y);
 				ActButton(idx).GetScreenSize(width, height);
@@ -315,6 +408,11 @@ class IsuRadialMenu extends UIScriptedMenu
 
 	override bool OnMouseEnter(Widget w, int x, int y)
 	{
+		if (w == m_Close)
+		{
+			HighlightSlice(6);
+			return true;
+		}
 		for (int idx = 0; idx < 6; idx++)
 		{
 			if (w == ActButton(idx))
@@ -328,29 +426,27 @@ class IsuRadialMenu extends UIScriptedMenu
 
 	override bool OnMouseLeave(Widget w, Widget enterW, int x, int y)
 	{
-		for (int idx = 0; idx < 6; idx++)
-		{
-			if (w == ActButton(idx))
-			{
-				HighlightSlice(-1);
-				break;
-			}
-		}
+		if (w == m_Close || (m_Hovered >= 0 && m_Hovered < 6 && w == ActButton(m_Hovered)))
+			HighlightSlice(-1);
 		return super.OnMouseLeave(w, enterW, x, y);
 	}
 
 	protected void DoAction(int idx)
 	{
+		if (idx < 0 || idx >= s_Actions.Count() || GetGame().GetUIManager().GetMenu() != this)
+			return;
 		string action = s_Actions[idx];
 		string extra = "";
 
 		PlayerBase pb = PlayerBase.Cast(GetGame().GetPlayer());
+		if (!pb || (action == "gotoaim" && !HasDestination()))
+			return;
 
 		if (action == "follow")
 		{
 			// Spielername als Folgeziel; '|' rausfiltern (Trennzeichen im Protokoll)
 			string n = "";
-			if (pb && pb.GetIdentity())
+			if (pb.GetIdentity())
 				n = pb.GetIdentity().GetName();
 			n.Replace("|", "");
 			// Immer ein Feld senden (Stern = kein Namensfilter -> naechster
@@ -363,11 +459,8 @@ class IsuRadialMenu extends UIScriptedMenu
 		{
 			// "Komm zu mir" = goto auf die Spielerposition (nutzt den goto-Pfad)
 			action = "goto";
-			if (pb)
-			{
-				vector pp = pb.GetPosition();
-				extra = pp[0].ToString() + "|" + pp[2].ToString();
-			}
+			vector pp = pb.GetPosition();
+			extra = pp[0].ToString() + "|" + pp[2].ToString();
 		}
 		else if (action == "gotoaim")
 		{
@@ -381,13 +474,7 @@ class IsuRadialMenu extends UIScriptedMenu
 			{
 				// Auf den Boden gezeigt -> "Go to": zum anvisierten Punkt laufen.
 				action = "goto";
-				if (s_HasAimPos)
-					extra = s_AimX.ToString() + "|" + s_AimZ.ToString();
-				else if (pb)
-				{
-					vector pp2 = pb.GetPosition();
-					extra = pp2[0].ToString() + "|" + pp2[2].ToString();
-				}
+				extra = s_AimX.ToString() + "|" + s_AimZ.ToString();
 			}
 		}
 
@@ -395,8 +482,27 @@ class IsuRadialMenu extends UIScriptedMenu
 		GetGame().GetUIManager().HideScriptedMenu(this);
 	}
 
+	// Top-row digits are contiguous in KeyCode. Leave the configured numpad
+	// shortcuts alone. This handler belongs only to the active wheel.
+	override bool OnKeyDown(Widget w, int x, int y, int key)
+	{
+		if (key == KeyCode.KC_ESCAPE)
+		{
+			GetGame().GetUIManager().HideScriptedMenu(this);
+			return true;
+		}
+		if (key >= KeyCode.KC_1 && key <= KeyCode.KC_6)
+		{
+			DoAction(key - KeyCode.KC_1);
+			return true;
+		}
+		return super.OnKeyDown(w, x, y, key);
+	}
+
 	override bool OnClick(Widget w, int x, int y, int button)
 	{
+		if (button != MouseState.LEFT)
+			return false;
 		if (w == m_Close)
 		{
 			GetGame().GetUIManager().HideScriptedMenu(this);

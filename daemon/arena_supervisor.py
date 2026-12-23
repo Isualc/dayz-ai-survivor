@@ -410,7 +410,7 @@ def spawn_backend(key: str, script: str) -> None:
 
 def ensure_backends(cfg: dict) -> bool:
     """Startet claude-code-router / llama-server, wenn ein gewähltes
-    Modell sie braucht. Native codex/, gemini-cli/, antigravity/, mistral/, moonshot/
+    Modell sie braucht. Native codex/, gemini-cli/, antigravity/, mistral/, moonshot/, deepseek/
     laufen direkt in run_agent und brauchen weder Router noch Zusatzserver.
     Blockiert für Legacy-Backends, bis die Ports antworten."""
     models = [a["model"].lower() for a in cfg["agents"].values() if a.get("enabled") and a.get("model")]

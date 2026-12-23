@@ -245,15 +245,12 @@ def populate(root: Widget, row_template: Widget, args: argparse.Namespace, sourc
     host.set("position", host.pair("position")[0], -offset)
     rows: list[Widget] = []
     names = ["Viktor", "Birgit", "Igor", "Konrad", "Anna", "Boris", "Elena", "Franz", "Mila", "Sergej"]
-    providers = ["Codex CLI", "Anthropic", "Mistral API", "Moonshot API", "Gemini CLI"]
-    codex = labels("s_CodexLabels", ["CLI default", "6 Astra"])
-    anthropic = source_strings(source, "s_AnthropicLabels", ["Fable 5.1"])
-    mistral = source_strings(source, "s_MistralLabels", ["Small (latest)"])
-    moonshot = source_strings(source, "s_MoonshotLabels", ["Kimi K2.6"])
-    gemini = labels("s_GeminiCliLabels", ["CLI default"])
-    models = [next((s for s in codex if "Astra" in s), codex[-1]),
-              next((s for s in anthropic if "5.1" in s and "API" not in s), anthropic[-1]),
-              mistral[0], moonshot[0], gemini[0]]
+    providers = ["DeepSeek API", "Codex CLI", "Anthropic", "Moonshot API", "Antigravity CLI"]
+    models = [labels("s_DeepSeekLabels", ["V4.1 Flash"])[0],
+              labels("s_CodexLabels", ["CLI default"])[-1],
+              labels("s_AnthropicLabels", ["Sonnet"])[4],
+              labels("s_MoonshotLabels", ["Kimi K3"])[0],
+              labels("s_AntigravityLabels", ["CLI default"])[1]]
     roles = labels("s_PersonaLabels", ["Hunter", "Farmer", "Medic", "Veteran", "Fighter"])
     loadouts = labels("s_LoadoutLabels", ["Keep", "Scout", "Assault", "Medic", "Sniper", "Hunter", "Farmer", "Military", "Survivor"])
     speech_languages = labels("s_LangLabels", ["German", "English"])
@@ -276,6 +273,9 @@ def populate(root: Widget, row_template: Widget, args: argparse.Namespace, sourc
         set_text(row, "VoiceHead", ["Helmut", "Sarah", "George", "Liam", "Aria"][index % 5])
         set_text(row, "LangHead", speech_languages[0 if args.language == "de" else 1])
         set_text(row, "LiveText", tr("Ready"))
+        if args.rows == 1:
+            for name in ("BtnRemove", "BtnRemoveBg"):
+                row.find(name).set("visible", 0)
         accent = row.find("RowAccent")
         if accent:
             accent.set("color", *colors[index], 1)
@@ -283,13 +283,30 @@ def populate(root: Widget, row_template: Widget, args: argparse.Namespace, sourc
         rows.append(row)
     set_text(root, "RowCountText", f"{args.rows} / 10")
     set_text(root, "StatusText", tr("Ready"))
-    set_text(root, "CostText", tr("Cost: --"))
+    root.find("SoloGuide").set("visible", int(args.rows == 1))
+    if args.rows == 1:
+        set_text(root, "SoloAccess", "DEEPSEEK_API_KEY")
+        set_text(root, "SoloAccessNote", tr("The server needs this key. API usage is billed separately."))
+        set_text(root, "SoloRoutine", tr("Between model turns"))
+        set_text(root, "SoloRoutineNote", tr("The survivor checks food, water and clothing without a model call."))
+    set_text(root, "CostText", tr("No cost recorded yet"))
+    if args.rows > 3:
+        set_text(root, "RosterNote", tr("Scroll through the group to edit all survivors."))
+    if args.rows == 10:
+        set_text(root, "BtnAddNpc", tr("GROUP FULL"))
+    api_count = sum(providers[i % len(providers)].endswith(" API") for i in range(args.rows))
+    set_text(root, "ActiveSummary", f"{args.rows}{tr(' of ')}{args.rows}    /    {api_count}{tr(' billed via API')}")
+    root.find("ActiveSummary").set("color", 1, 202/255, 110/255, 1)
+    for name in ("BtnMic", "BtnComic", "BtnHud", "BtnOrch", "BtnPatrol", "BtnNpcTts", "BtnAddNpc"):
+        active = name in ("BtnMic", "BtnComic", "BtnHud") or (name == "BtnAddNpc" and args.rows < 10)
+        root.find(name + "Bg").set("color", *((21/255, 67/255, 63/255) if active else (21/255, 33/255, 37/255)), 1)
+        root.find(name).set("color", *((97/255, 228/255, 195/255) if active else (171/255, 195/255, 200/255)), 1)
     for name, value in {"BtnMode": "Cooperative", "BtnSpawn": "Separate", "BtnTarget": "Targeted NPC",
                         "BtnMic": "ON", "BtnComic": "ON", "BtnHud": "RIGHT", "BtnOrch": "OFF",
                         "BtnPatrol": "OFF", "BtnNpcTts": "OFF", "BtnStart": "START CO-OP"}.items():
         set_text(root, name, tr(value))
     set_text(root, "ModeNote", tr("Start together and survive as a team."))
-    set_text(root, "IdleHead", "120s")
+    set_text(root, "IdleHead", "120 s")
     set_text(root, "TurnsHead", "10" + tr(" decisions"))
     set_text(root, "MissionHead", labels("s_MissionLabels", ["No mission"])[0])
     key_labels = source_strings(source, "s_SafeKeyLabels", ["Num 5", "Num 0", "Num ,"])
@@ -334,22 +351,26 @@ def add_dropdown(root: Widget, rows: list[Widget], template: Widget, kind: str, 
                     and positions[id(row)][1] + positions[id(row)][3] <= scroll_rect[1] + scroll_rect[3] + 0.1]
     if not visible_rows:
         visible_rows = [0]
-    row_index = visible_rows[0] if kind == "model" else visible_rows[min(4, len(visible_rows) - 1)]
-    head = rows[row_index].find("ModelHead" if kind == "model" else "LangHead")
+    row_index = visible_rows[0] if kind in ("model", "provider") else visible_rows[min(4, len(visible_rows) - 1)]
+    head_name = {"model": "ModelHead", "provider": "ProviderHead", "lang": "LangHead"}[kind]
+    head = rows[row_index].find(head_name)
     if head is None:
         raise ValueError("Dropdown head missing from row template")
     x, head_y, head_width, head_height = positions[id(head)]
     _, choices = language_data(language)
-    option_name = "s_CodexLabels" if kind == "model" else "s_LangLabels"
+    provider = rows[row_index].find("ProviderHead").value("text")
+    catalog = {"Codex CLI": "Codex", "DeepSeek API": "DeepSeek", "Anthropic": "Anthropic",
+               "Moonshot API": "Moonshot", "Antigravity CLI": "Antigravity"}
+    option_name = {"provider": "s_Providers", "model": f"s_{catalog[provider]}Labels", "lang": "s_LangLabels"}[kind]
     options = choices.get(option_name, source_strings(source, option_name, ["CLI default"]))
     # Match the actual MakeRowDd call where possible, including changed widths.
-    head_name = "ModelHead" if kind == "model" else "LangHead"
     setup = re.search(r'MakeRowDd\(row\.m_Root, "' + head_name + r'",[^;]*,\s*(\d+),\s*([0-9.]+),\s*DD_\w+,\s*slot\)', source)
     columns = int(setup[1]) if setup else (1 if kind == "model" else 3)
     col_width = float(setup[2]) if setup else (head_width if kind == "model" else 160)
     if col_width <= 0:
         col_width = head_width
     if kind == "model":
+        columns = 2 if len(options) > 12 else 1
         minimum = re.search(r"DD_MODEL && colW < ([0-9.]+) \* uiScale", source)
         col_width = max(col_width, float(minimum[1]) if minimum else 320)
     item_height = source_number(source, "ITEM_ROW_H", template.pair("size")[1])
@@ -382,6 +403,9 @@ def add_dropdown(root: Widget, rows: list[Widget], template: Widget, kind: str, 
             selected = index < len(options) and options[index] == current
             shade = shades[0] if selected else (shades[1] if index % count_per_column % 2 else shades[2])
             bg.set("color", *(int(value) / 255 for value in shade), 1)
+        selection = item.find("DdSelection")
+        if selection:
+            selection.set("visible", int(index < len(options) and options[index] == current))
         label = item.find("DdItemLabel")
         if label:
             label.set("position", 12, 0)
@@ -403,7 +427,7 @@ def dropdown_arrows(root: Widget, rows: list[Widget], dropdown: dict | None, sou
         for name in ("ProviderHead", "ModelHead", "RoleHead", "LoadoutHead", "VoiceHead", "LangHead"):
             head = row.find(name)
             if head:
-                open_name = "ModelHead" if dropdown and dropdown["kind"] == "model" else "LangHead"
+                open_name = {"model": "ModelHead", "provider": "ProviderHead", "lang": "LangHead"}.get((dropdown or {}).get("kind"))
                 is_open = bool(dropdown and dropdown["row"] == row_index + 1 and name == open_name)
                 heads.append((head, is_open))
     for name in ("IdleHead", "TurnsHead", "KeyStopHead", "KeyGotoHead", "KeyRadialHead", "MissionHead"):
@@ -548,7 +572,7 @@ def main() -> None:
     parser.add_argument("--rows", type=int, choices=range(1, 11), default=3)
     parser.add_argument("--language", choices=("en", "de"), default="en")
     parser.add_argument("--scroll", default="0", help="Scroll offset in native layout units, or max")
-    parser.add_argument("--dropdown", choices=("none", "model", "lang"), default="none")
+    parser.add_argument("--dropdown", choices=("none", "model", "lang", "provider"), default="none")
     parser.add_argument("--dev", action="store_true", help="Show developer NPC-TTS widgets")
     parser.add_argument("--output", type=Path, help="PNG path; default build/menu-preview/arena-<state>.png")
     args = parser.parse_args()

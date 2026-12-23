@@ -14,10 +14,20 @@ import os
 import time
 
 import tactics
+import foraging
+import coordination
 
 VERSION = 1
 PICKUP_REWARD_VERSION = 2
 LOOT_REVISIT_SECONDS = 600
+INVENTORY_RECHECK_SECONDS = 60
+DIGEST_SECONDS = 30
+PORTION = 150  # IsuBridge.CmdConsume / CmdDrinkWell
+DRINK_KEEP = 500
+FOOD_KEEP = 150
+DRINK_TARGET = 2000
+FOOD_TARGET = 600
+WELL_MEMORY_SECONDS = 900
 SEARCH_RADIUS = 240
 SEARCH_STEPS = 6
 MEDICINES = {"cholera": "TetracyclineAntibiotics",
@@ -168,10 +178,10 @@ def _flag(value, default=None):
     return default
 
 
-def _modern_bridge(state):
+def _modern_bridge(state, minimum=(0, 9, 0)):
     try:
         version = tuple(int(p) for p in str(state.get("bridge_version", "0")).split(".")[:3])
-        return version >= (0, 9, 0)
+        return version >= minimum
     except ValueError:
         return False
 
@@ -202,20 +212,34 @@ def is_threat(entity):
         entity.get("kind") == "animal" and _matches(entity, PREDATORS))
 
 
-def safe_food(item):
+def _sealed(item):
+    # Older snapshots lack the flag. Vanilla uses Foo -> Foo_Opened and
+    # reports zero quantity for several full, closed cans (e.g. BakedBeansCan).
+    return _flag(item.get("is_sealed", item.get("sealed")), item.get("classname") in tactics.CANNED_FOOD)
+
+
+def _opens_can(item):
+    # Same tool classes as IsuBridge.HasCanOpeningTool.
+    return item.get("classname") == "CanOpener" or _matches(
+        item, ("Knife", "Machete", "Cleaver", "Screwdriver", "Hacksaw"))
+
+
+def safe_food(item, *, can_open=False):
     if (not _usable(item) or _flag(item.get("frozen", False)) is not False
             or ("food_safe" in item and _flag(item["food_safe"]) is not True)
+            or item.get("kind") in ("drink", "medicine", "medical")
             or _matches(item, tactics.MEDICAL_PATTERNS)):
         return False
-    if "human" in item.get("classname", "").lower():
+    cn = item.get("classname", "")
+    if cn in ("UnknownFoodCan", "UnknownFoodCan_Opened") or not tactics.edible_stage(cn, item.get("food_stage")):
         return False
-    stage = item.get("food_stage")
-    if stage in (5, 6, "BURNED", "ROTTEN", "burned", "rotten"):
+    if cn in tactics.EDIBLE_MUSHROOMS and "food_safe" not in item:
         return False
-    if _matches(item, tactics.RAW_FOOD_PATTERNS):
-        return stage in (2, 3, 4, "BAKED", "BOILED", "DRIED", "baked", "boiled", "dried")
-    return (item.get("kind") != "drink" and
-            _matches(item, tactics.FOOD_PATTERNS) and _number(item.get("quantity"), 1) > 0)
+    if _sealed(item):
+        return can_open and cn in tactics.CANNED_FOOD
+    if _number(item.get("quantity"), 1) <= 0:
+        return False
+    return tactics.is_food_class(cn) or tactics.is_cookable_food(cn)
 
 
 def safe_drink(item):
@@ -223,7 +247,117 @@ def safe_drink(item):
         return False
     if "liquid_safe" in item:
         return _flag(item["liquid_safe"]) is True and item.get("kind") == "drink"
-    return _matches(item, ("SodaCan", "Pipsi", "Cola", "Spite", "Kvass", "Fronta"))
+    return tactics.is_packaged_drink(item.get("classname", ""))
+
+
+def _ground_supply(item, can_open):
+    """Classify food/drinks on sight. Return None for other loot, 'skip' for
+    unsafe supplies. Never assume a loose bottle contains clean water."""
+    cn = item.get("classname", "")
+    kind = item.get("item_kind")
+    if not kind:
+        if tactics.is_packaged_drink(cn) or _flag(item.get("liquid_safe")) is True:
+            kind = "drink"
+        elif tactics.is_food_class(cn) or tactics.is_cookable_food(cn):
+            kind = "food"
+    if kind == "drink":
+        drink = {**item, "kind": kind}
+        if "liquid_safe" not in item and tactics.is_packaged_drink(cn):
+            drink.setdefault("quantity", 1)
+        if safe_drink(drink):
+            return "water_supply"
+        return "skip"
+    if kind == "food":
+        return "food_supply" if safe_food({**item, "kind": kind}, can_open=can_open) else "skip"
+    return None
+
+
+class Provisions:
+    """One inventory pass per decision. Quantities are ml and food units."""
+
+    def __init__(self, state):
+        body = state.get("npc") or {}
+        self.active = not body.get("br_mode")
+        self.free = _number(body.get("cargo_free"), math.inf)
+        if _number(body.get("cargo_total")) <= 0:
+            self.free = math.inf  # older bridge or no equipped storage
+        inv = state.get("inventory") or []
+        self.opener = any(_usable(i) and _opens_can(i) for i in inv)
+        self.drink = self.food = self.ready_food = 0
+        self.gifts = []
+        for item in inv:
+            qty = _number(item.get("quantity"))
+            if safe_drink(item):
+                kind = "drink"
+                self.drink += qty
+            elif safe_food(item, can_open=self.opener):
+                if _sealed(item):
+                    # Several closed cans have zero measured quantity. Count
+                    # one planned portion, never offer them to another NPC.
+                    self.food += PORTION
+                    continue
+                kind = "food"
+                self.food += qty
+                self.ready_food += qty
+            else:
+                continue
+            if (item.get("shareable") in (True, 1) and qty >= 50 and
+                    not item.get("in_hands") and not item.get("worn") and item.get("classname")):
+                self.gifts.append((kind, qty, item["classname"]))
+
+    def allow_loot(self, item, *, required=False):
+        """Keep the last few slots available for missing provisions."""
+        if not self.active or required:
+            return True
+        supply = _ground_supply(item, self.opener)
+        if supply in ("food_supply", "water_supply"):
+            drink = supply == "water_supply"
+            stock, minimum, limit = ((self.drink, DRINK_KEEP, DRINK_TARGET) if drink
+                                     else (self.food, FOOD_KEEP, FOOD_TARGET))
+            amount = PORTION if _sealed(item) else _number(item.get("quantity"), PORTION)
+            if stock >= minimum and (stock + amount > limit or self.free <= 6):
+                return False
+            return True
+        if supply == "skip":
+            return False
+        if self.free > 6 or (self.food >= FOOD_KEEP and self.drink >= DRINK_KEEP):
+            return True
+        return (_opens_can(item) and not self.opener) or _matches(item, tactics.MEDICAL_PATTERNS)
+
+    def donation(self, state, memory, now):
+        """Offer one real spare item. The server rechecks both inventories."""
+        if not self.active or not self.gifts:
+            return None
+        body = state["npc"]
+        if any(body.get(k) for k in ("bleeding", "fighting", "following", "in_vehicle", "unconscious")):
+            return None
+        for kind, stock, keep, vital, floor in (
+                ("drink", self.drink, DRINK_KEEP, "water", 2200),
+                ("food", self.ready_food, FOOD_KEEP, "energy", 2500)):
+            if _number(body.get(vital)) < floor or stock <= keep:
+                continue
+            # CmdShareSupply takes the smallest eligible instance of a class.
+            amounts = {}
+            for category, qty, cn in self.gifts:
+                if category == kind:
+                    amounts[cn] = min(qty, amounts.get(cn, qty))
+            candidates = [(abs(qty - keep), cn) for cn, qty in amounts.items() if stock - qty >= keep]
+            if not candidates:
+                continue
+            _, cn = min(candidates)
+            for peer in sorted(state.get("nearby", []), key=lambda e: _distance(body, e)):
+                name = peer.get("name")
+                if (peer.get("kind") != "ai" or not name or name == body.get("name")
+                        or peer.get("needs_" + kind) not in (True, 1) or _distance(body, peer) > 12):
+                    continue
+                if now < _number(memory["cooldowns"].get(f"share:{name}:{kind}")):
+                    continue
+                what = "Getränk" if kind == "drink" else "Essen"
+                plan = _plan("share_supply", "share", f"{what} an {name} abgeben", 30,
+                             text=cn, target=name, item=kind)
+                if _available(plan, state, memory, now):
+                    return plan
+        return None
 
 
 def _counts(state):
@@ -256,6 +390,8 @@ def _key(plan, state):
     params = plan["params"]
     location = _cell(*_pos(state.get("npc", {})))
     target = params.get("text") or params.get("item") or ""
+    if plan["action"] == "share_supply":
+        target += "@" + params["target"]
     if "x" in params and "z" in params:
         target = _cell(params["x"], params["z"])
     return f"{plan['goal']}|{plan['action']}|{target}|{location}"
@@ -268,8 +404,69 @@ def _available(plan, state, memory, now):
     if _number(stat.get("retry_after")) > now:
         return False
     # Medication, digestion, etc. cooldowns apply across locations.
+    if plan["goal"] in ("food", "water", "water_route") and _digesting(memory, plan["goal"], now):
+        return False
     global_key = plan["goal"] + ":" + plan["params"].get("text", "")
     return _number(memory["cooldowns"].get(global_key)) <= now
+
+
+def _digesting(memory, goal, now):
+    # Switching from a well to a bottle (or an apple to a pear) must not
+    # bypass digestion. Food and drink can still address independent needs.
+    key = "water:" if goal == "water_route" else goal + ":"
+    return _number(memory["cooldowns"].get(key)) > now
+
+
+def _can_digest(npc):
+    # Leave room for an entire mod portion. Vanilla's cholera/salmonella
+    # modifiers can trigger vomiting from 200 volume, versus 1000 for STUFFED.
+    agents = (npc.get("disease") or {}).get("agents") or {}
+    sensitive = any(_number(agents.get(name)) > 0 for name in ("cholera", "salmonella"))
+    limit = 200 if sensitive else 1000
+    return _number(npc.get("stomach_volume")) + PORTION < limit
+
+
+def carried_meal(state, memory=None, now=None):
+    """Choose one carried portion without changing a follow order or route.
+
+    The bridge caps a portion at 150. It selects by class, so never count
+    an empty container or an unconfirmed bottle as a drink.
+    """
+    npc, cmd = state.get("npc") or {}, state.get("command") or {}
+    if (_flag(npc.get("alive")) is not True
+            or any(_flag(npc.get(key, False)) is not False for key in
+                   ("br_mode", "unconscious", "in_vehicle", "bleeding", "fighting"))
+            or cmd.get("action") == "stop" or cmd.get("id") == "player_halt"
+            or cmd.get("status", "idle") not in ("idle", "done", "failed")
+            or any(is_threat(e) and _distance(npc, e) < 25 for e in state.get("nearby") or [])):
+        return None
+    stomach = _number(npc.get("stomach_volume"), -1)
+    if stomach < 0 or stomach >= 2 * PORTION or not _can_digest(npc):
+        return None
+    water, energy = _number(npc.get("water"), 5000), _number(npc.get("energy"), 5000)
+    inv = state.get("inventory") or []
+    can_open = any(_usable(item) and _opens_can(item) for item in inv)
+    now = time.time() if now is None else now
+    choices = []
+    for item in inv:
+        cn = item.get("classname")
+        if not cn:
+            continue
+        qty = _number(item.get("quantity"))
+        if water < 2200 and safe_drink(item):
+            plan = _plan("drink", "water", "Unterwegs aus dem Vorrat trinken",
+                         10 if water < 700 else 25, text=cn)
+        elif (energy < 2500 and (qty > 0 or _sealed(item))
+              and safe_food(item, can_open=can_open)):
+            plan = _plan("eat", "food", "Unterwegs aus dem Vorrat essen",
+                         11 if energy < 700 else 26, text=cn)
+        else:
+            continue
+        if memory is not None and not _available(plan, state, memory, now):
+            continue
+        # Prefer an open, usable portion over a can that would need a tool.
+        choices.append((plan["priority"], _sealed(item), -min(PORTION, qty), plan))
+    return min(choices, key=lambda row: row[:3])[3] if choices else None
 
 
 def _loot_target(item, npc):
@@ -328,6 +525,29 @@ def _move(entity, npc, goal, reason, priority=50, stop_distance=2.5):
     return _plan("move_to", goal, reason, priority, x=px + dx * factor, z=pz + dz * factor)
 
 
+def _well_search(npc, memory, anchor, now, available):
+    """Reacquire a recently seen well outside sensor range, never drink from memory."""
+    candidates = []
+    for place in memory.get("places", {}).values():
+        age = now - _number(place.get("last_seen"), -math.inf)
+        if place.get("kind") != "water" or not 0 <= age <= WELL_MEMORY_SECONDS:
+            continue
+        x, z = _number(place.get("x"), None), _number(place.get("z"), None)
+        if x is None or z is None or math.dist(anchor, (x, z)) > SEARCH_RADIUS:
+            continue
+        distance = math.dist(_pos(npc), (x, z))
+        key = "well_search:" + _cell(x, z)
+        if not 100 < distance <= SEARCH_RADIUS or _number(memory["cooldowns"].get(key)) > now:
+            continue
+        p = _move(place, npc, "well_search", "Zuletzt gesehenen Brunnen wiederfinden",
+                  80, stop_distance=75)
+        if available(p):
+            p.update(site_key=key, site_target=[x, z])
+            candidates.append((distance, p))
+    if candidates:
+        return min(candidates, key=lambda row: row[0])[1]
+
+
 def _clothing_plan(state, heat, priority, drops=()):
     inventory, npc = state.get("inventory", []), state.get("npc", {})
     worn = {i.get("slot"): i for i in inventory if i.get("kind") == "clothing" and i.get("worn")}
@@ -353,8 +573,9 @@ def _clothing_plan(state, heat, priority, drops=()):
                      priority, text=best["classname"])
 
 
-def choose_action(state, memory, now, agent_name="", allow_explore=True):
-    """Pure policy: fixed safety priorities, outcome ranking inside each priority."""
+def choose_action(state, memory, now, agent_name="", allow_explore=True, *,
+                  bridge=None, allow_supply_trip=False):
+    """Assess local actions before reserving any new search destination."""
     npc, inventory, nearby = state.get("npc", {}), state.get("inventory", []), state.get("nearby", [])
     available = lambda p: p is not None and _available(p, state, memory, now)
     inv = [i for i in inventory if _usable(i)]
@@ -365,19 +586,20 @@ def choose_action(state, memory, now, agent_name="", allow_explore=True):
     drops = tactics.load_drops(now=now)
     bleeding = _flag(npc.get("bleeding", False)) is True
     if bleeding:
-        bandage = next((i for name in ("BandageDressing", "Rag") for i in inv
-                        if i.get("classname") == name and _number(i.get("quantity"), 1) > 0), None)
-        if bandage:
+        for name in ("BandageDressing", "Rag"):
+            if not any(i.get("classname") == name and _number(i.get("quantity"), 1) > 0 for i in inv):
+                continue
             p = _plan("treat_other", "bleeding", "Blutung sofort verbinden", 0,
-                      target=agent_name or npc.get("name") or "", item=bandage["classname"])
+                      target=agent_name or npc.get("name") or "", item=name)
             if available(p) and p["params"]["target"]:
                 return p
         ground = [e for e in nearby if e.get("kind") == "item" and
-                  _matches(e, ("BandageDressing", "Rag")) and _distance(npc, e) <= 12]
+                  e.get("classname") in ("BandageDressing", "Rag") and _usable(e)
+                  and _number(e.get("quantity"), 1) > 0 and _distance(npc, e) <= 12]
         for e in sorted(ground, key=lambda e: _distance(npc, e)):
             p = _pickup_plan(e, npc, inventory, "bleeding_supply",
                              "Verband für aktive Blutung beschaffen", 1)
-            if available(p) and near_threat > 8:
+            if not memory.get("inventory_full") and available(p) and near_threat > 8:
                 return p
         if not threats:
             return {"needs_llm": True, "reason": "Aktive Blutung: kein nutzbarer Verband erreichbar."}
@@ -407,8 +629,10 @@ def choose_action(state, memory, now, agent_name="", allow_explore=True):
         return {"reason": "Kampf aktiv; keine Routineaktion starten.", "needs_llm": False}
     heat = _number(npc.get("heat_comfort"))
     # Even when not hungry: never idle inside a damaging fire.
-    fire = next((e for e in nearby if e.get("kind") == "fire_burning" and _distance(npc, e) < 5), None)
-    raw = [i for i in inv if _matches(i, tactics.RAW_FOOD_PATTERNS)
+    fire = min((e for e in nearby if e.get("kind") == "fire_burning" and _distance(npc, e) < 5),
+               key=lambda e: _distance(npc, e), default=None)
+    raw = [i for i in inv if tactics.is_cookable_food(i.get("classname", ""))
+           and not _matches(i, ("Human",)) and _number(i.get("quantity"), 1) > 0
            and i.get("food_stage") in (None, 1, "RAW", "raw")]
     if fire:
         # Cook once from its real 4-m range, then retreat on the following tick.
@@ -420,36 +644,69 @@ def choose_action(state, memory, now, agent_name="", allow_explore=True):
         length = math.hypot(dx, dz)
         if length < .1:
             dx, dz, length = 1, 0, 1
-        return _plan("move_to", "heat_safety", "Aus der Hitze des Feuers zuruecktreten", 4,
-                     x=_number(fire.get("x")) + dx / length * 6,
-                     z=_number(fire.get("z")) + dz / length * 6)
+        # move_to can complete up to 3 m short. Aim 8 m out to clear the
+        # 5 m hazard zone without immediately issuing another retreat.
+        return _plan("move_to", "heat_safety", "Aus der Hitze des Feuers zurücktreten", 4,
+                     x=_number(fire.get("x")) + dx / length * 8,
+                     z=_number(fire.get("z")) + dz / length * 8)
 
     water, energy = _number(npc.get("water"), 5000), _number(npc.get("energy"), 20000)
-    stomach_ok = _number(npc.get("stomach_volume")) < 1000
+    stomach_ok = _can_digest(npc)
+    can_open = any(_opens_can(i) for i in inv)
+    needs_opener = not can_open and (
+        any(_sealed(i) and safe_food(i, can_open=True) for i in inv)
+        or any(e.get("kind") == "item" and _sealed(e) and _ground_supply(e, True) == "food_supply"
+               and not e.get("near") and not tactics.is_own_drop(e, drops, npc) for e in nearby))
+    wells = sorted((e for e in nearby if e.get("kind") == "water"),
+                   key=lambda e: _distance(npc, e))
+    at_well = bool(wells and _distance(npc, wells[0]) <= 4)
+    waiting_at_well = water < 2200 and at_well and (not stomach_ok or _digesting(memory, "water", now))
     plans = []
+    stock = Provisions(state)
+    if (at_well and stock.drink < DRINK_TARGET and
+            any(_flag(i.get("can_refill")) is True for i in inv)):
+        plans.append(_plan("fill_container", "refill", "Sauberes Brunnenwasser für unterwegs abfüllen",
+                           27, count=DRINK_TARGET - stock.drink))
+    if not threats and not memory.get("pending"):
+        gift = stock.donation(state, memory, now)
+        if gift:
+            plans.append(gift)
     if water < 2200 and stomach_ok:
         priority = 10 if water < 700 else 25
+        if at_well:
+            # Use free water first, keeping carried supplies for the road.
+            plans.append(_plan("drink_well", "water", "Sauberes Brunnenwasser trinken", priority - 1))
         for item in inv:
             if safe_drink(item):
                 plans.append(_plan("drink", "water", "Durst rechtzeitig stillen", priority, text=item["classname"]))
-        for well in [e for e in nearby if e.get("kind") == "water"]:
-            p = (_plan("drink_well", "water", "Sauberes Brunnenwasser trinken", priority)
-                 if _distance(npc, well) <= 3.5 else
-                 _move(well, npc, "water_route", "Zum sichtbaren Brunnen gehen", priority + 1))
+        for well in wells:
+            if _distance(npc, well) <= 4:
+                continue
+            # move_to ends within 3 m of its target. A 2.5 m offset used to
+            # leave survivors outside the well's 4 m interaction radius.
+            p = _move(well, npc, "water_route", "Zum sichtbaren Brunnen gehen",
+                      12 if water < 700 else 27, stop_distance=.5)
             if p:
+                p["utility"] = -_distance(npc, well)
                 plans.append(p)
+    meals = [i for i in inv if safe_food(i, can_open=can_open)]
     if energy < 2500 and stomach_ok:
-        for item in inv:
-            if safe_food(item):
-                plans.append(_plan("eat", "food", "Sichere Nahrung essen", 11 if energy < 700 else 26,
-                                   text=item["classname"]))
-    if energy < 3000:
+        for item in meals:
+            p = _plan("eat", "food", "Konserve öffnen und essen" if _sealed(item)
+                      else "Sichere Nahrung essen", 11 if energy < 700 else 26,
+                      text=item["classname"])
+            p["utility"] = -50 if _sealed(item) else 0
+            plans.append(p)
+    if energy < 3000 and not meals and not memory.get("inventory_full") and not _digesting(memory, "food", now):
         for garden in nearby:
             if _modern_bridge(state) and garden.get("kind") == "garden" and _flag(garden.get("harvestable")) is True:
-                p = (_plan("harvest_crops", "crop_harvest", "Reife Pflanzen als Nahrung ernten", 31)
+                priority = 14 if energy < 700 else 31
+                p = (_plan("harvest_crops", "crop_harvest", "Reife Pflanzen als Nahrung ernten", priority)
                      if _distance(npc, garden) <= 3 else
-                     _move(garden, npc, "crop_route", "Zum sichtbaren erntereifen Garten gehen", 32))
+                     _move(garden, npc, "crop_route", "Zum erntereifen Garten gehen",
+                           priority + 1, stop_distance=0))
                 if p:
+                    p["utility"] = -_distance(npc, garden)
                     plans.append(p)
     if heat < -.3 or heat > .6:
         p = _clothing_plan(state, heat, 15, drops)
@@ -463,11 +720,15 @@ def choose_action(state, memory, now, agent_name="", allow_explore=True):
                 if p:
                     plans.append(p)
     disease = npc.get("disease") or {}
+    missing_meds = set()
     for pathogen, amount in (disease.get("agents") or {}).items():
         med = MEDICINES.get(pathogen)
-        if _number(amount) > 0 and med and any(i.get("classname") == med for i in inv):
-            if _modern_bridge(state):
-                plans.append(_plan("take_medicine", "medicine", f"Gemeldeten Erreger {pathogen} gezielt behandeln", 20, text=med))
+        if not med or _number(amount) <= 0 or not _modern_bridge(state):
+            continue
+        if any(i.get("classname") == med and _number(i.get("quantity"), 1) >= 1 for i in inv):
+            plans.append(_plan("take_medicine", "medicine", f"Gemeldeten Erreger {pathogen} gezielt behandeln", 20, text=med))
+        elif _number(memory["cooldowns"].get("medicine:" + med)) <= now:
+            missing_meds.add(med)
 
     # Recovery from a confirmed full-inventory failure: only discard ruined,
     # unworn, empty items. Never bulk-store essential supplies or worn clothing.
@@ -490,7 +751,8 @@ def choose_action(state, memory, now, agent_name="", allow_explore=True):
                                    text=cn))
 
     # No long-lived inventory assumptions: every candidate is visible NOW.
-    owned = Counter(i.get("classname") for i in inventory)
+    owned = Counter(i.get("classname") for i in inv
+                    if i.get("kind") not in ("food", "drink") or safe_drink(i) or safe_food(i, can_open=True))
     for item in nearby:
         if memory.get("inventory_full"):
             break
@@ -501,18 +763,35 @@ def choose_action(state, memory, now, agent_name="", allow_explore=True):
         if tactics.is_own_drop(item, drops, npc):
             continue
         cn = item.get("classname", "")
-        if owned[cn] >= (3 if _matches(item, tactics.FOOD_PATTERNS + tactics.MEDICAL_PATTERNS) else 2):
+        supply = _ground_supply(item, can_open)
+        if supply == "skip" or not stock.allow_loot(item, required=cn in missing_meds):
             continue
+        if owned[cn] >= (3 if supply or _matches(item, tactics.MEDICAL_PATTERNS) else 2):
+            continue
+        priority, goal, reason = 60, "loot", "Nützliches sichtbares Loot einsammeln"
         score = tactics.score_ground_item(item, inventory)
+        if supply:
+            score = max(score, 65)
+        if supply == "water_supply" and water < 2200:
+            if waiting_at_well:
+                continue  # distant pickups become loot_route, losing the original goal
+            priority, goal = (12 if water < 700 else 28), supply
+            reason = "Trinkvorrat beschaffen"
+        elif supply == "food_supply" and energy < 3000:
+            if meals and _digesting(memory, "food", now):
+                continue
+            priority, goal = (13 if energy < 700 else 29), supply
+            reason = "Nahrung beschaffen"
+        elif energy < 2500 and needs_opener and _opens_can(item) and _usable(item):
+            priority, goal, score = (13 if energy < 700 else 29), "opener_supply", 60
+            reason = "Werkzeug für die Konserve holen"
+        elif cn in missing_meds and _usable(item) and _number(item.get("quantity"), 1) >= 1:
+            priority, goal, reason = 21, "medicine_supply", "Passendes Medikament beschaffen"
+        elif energy < 700 or water < 700:
+            continue  # no detour for routine loot while a vital is critical
         if score <= 0:
             continue
-        priority, goal = 60, "loot"
-        if water < 2200 and _matches(item, ("SodaCan", "Canteen", "WaterBottle", "Pipsi", "Cola")):
-            priority, goal = 28, "water_supply"
-        elif energy < 2500 and _matches(item, tactics.FOOD_PATTERNS):
-            priority, goal = 29, "food_supply"
-        plan = _pickup_plan(item, npc, inventory, goal,
-                            "Nuetzliches sichtbares Loot einsammeln", priority)
+        plan = _pickup_plan(item, npc, inventory, goal, reason, priority)
         if plan:
             plan["utility"] = score - _distance(npc, item) * .5
             plans.append(plan)
@@ -553,11 +832,19 @@ def choose_action(state, memory, now, agent_name="", allow_explore=True):
                     plans.append(p)
             elif fire.get("kind") == "fire" and any(_matches(i, ("Matchbox", "PetrolLighter")) for i in inv):
                 p = (_plan("light_fire", "fire", "Vorhandenes Lagerfeuer anzuenden", 35)
-                     if _distance(npc, fire) <= 2.8 else
-                     _move(fire, npc, "fire_route", "Zum vorhandenen Lagerfeuer gehen", 35))
+                     if _distance(npc, fire) <= 3 else
+                     _move(fire, npc, "fire_route", "Zum vorhandenen Lagerfeuer gehen", 35,
+                           stop_distance=0))
                 if p:
                     plans.append(p)
     candidates = [p for p in plans if available(p)]
+    if waiting_at_well:
+        # A single 150 ml portion is rarely enough. Wait out digestion at the
+        # well instead of wandering off, then walking back every 30 seconds.
+        candidates = [p for p in candidates if p["priority"] <= 26]
+        if not candidates:
+            return {"needs_llm": False, "wait_for_digestion": True,
+                    "reason": "Am Brunnen verdauen, dann Wasserstand prüfen."}
     if candidates:
         # Learning can choose the better of equally safe alternatives, but can
         # never rank hunting or loot ahead of survival priorities.
@@ -570,16 +857,23 @@ def choose_action(state, memory, now, agent_name="", allow_explore=True):
                 learned = 0
             return (plan["priority"], -(_number(plan.get("utility")) + learned))
         return min(candidates, key=rank)
+    critical = [goal for goal, value in (("water", water), ("food", energy)) if value < 700]
+    if critical and (not stomach_ok or all(_digesting(memory, goal, now) for goal in critical)):
+        return {"needs_llm": False, "wait_for_digestion": True,
+                "reason": "Portion verdauen, dann Vorräte und Zustand prüfen."}
     if memory.get("inventory_full"):
         return {"needs_llm": True, "reason": "Inventar voll: geschuetzte Ausruestung gezielt sortieren oder verstauen."}
-    if raw:
-        return {"needs_llm": True, "reason": "Rohes Fleisch vorhanden: Feuer benötigt vorhandenes Material und craft/cook_meal."}
+    missing_water = water <= 2600 and not any(safe_drink(i) for i in inv)
+    missing_food = energy <= 2900 and not meals
+    needs_trip = allow_supply_trip and (missing_water or missing_food)
+    if raw and not (missing_water and (allow_explore or needs_trip)):
+        return {"needs_llm": True, "reason": "Rohes Fleisch vorhanden. Für ein Feuer Material und craft/cook_meal prüfen."}
     # Only route to actual reported shelter/entrance coordinates. A building
     # classname or remembered map stereotype does not establish a safe doorway.
     shelter_needed = heat < -.3 or heat > .6 or _number(npc.get("wet")) > .25 or _number(state.get("world", {}).get("rain")) > .2
-    if allow_explore and shelter_needed:
+    if (allow_explore or needs_trip) and shelter_needed:
         for place in sorted(nearby, key=lambda e: _distance(npc, e)):
-            if place.get("kind") == "shelter":
+            if place.get("kind") == "shelter" or (place.get("kind") == "tent" and place.get("tent_state") in ("open", "shelter")):
                 entrance = place
             elif place.get("kind") == "building" and place.get("entrance_x") is not None and place.get("entrance_z") is not None:
                 entrance = {"x": place["entrance_x"], "z": place["entrance_z"]}
@@ -591,9 +885,22 @@ def choose_action(state, memory, now, agent_name="", allow_explore=True):
             p = _move(entrance, npc, "shelter_route", "Zum beobachteten Unterstand gehen", 70)
             if available(p):
                 return p
-    if heat < -.5 or heat > .8:
-        return {"needs_llm": True, "reason": "Extreme Temperatur: Schutz/Feuer/Lager planen; kein besseres Kleidungsstueck sichtbar."}
-    if not allow_explore:
+    extreme = heat < -.5 or heat > .8
+    thermal_help = {"needs_llm": True, "reason": "Extreme Temperatur. Schutz suchen und Ausrüstung prüfen."}
+    if extreme and not (needs_trip or (allow_explore and (missing_water or missing_food))):
+        return thermal_help
+    # In co-op a missing reserve justifies an independent supply run only
+    # between orders. Free survivors can also scout with full provisions.
+    if not allow_explore and not needs_trip:
+        if (allow_supply_trip and not memory.get("pending") and bridge is not None
+                and min(water, energy) >= 1500 and not threats
+                and not any(e.get("kind") == "player" for e in nearby)):
+            leg = coordination.return_leg(getattr(bridge, "npc_id", ""), state, now)
+            if leg:
+                x, z, name = leg
+                back = _plan("move_to", "rejoin", f"Zur Gruppe bei {name} aufschließen", 80, x=x, z=z)
+                if available(back):
+                    return back
         return {"needs_llm": water < 700 or energy < 700,
                 "reason": "Keine sichere Routineaktion sichtbar; autonome Erkundung ist aus."}
     if any(e.get("kind") == "player" and _distance(npc, e) < 30 for e in nearby):
@@ -601,6 +908,23 @@ def choose_action(state, memory, now, agent_name="", allow_explore=True):
     px, pz = _pos(npc)
     anchor = memory.get("anchor") or [px, pz]
     anchor_distance = math.hypot(px - anchor[0], pz - anchor[1])
+    # A mapped settlement can be kilometres away. The six-step limit belongs
+    # to the local fallback search, not to an advancing supply route.
+    if bridge is not None and not memory.get("pending") and not memory.get("search_returning"):
+        if water < 700 and not wells:
+            p = _well_search(npc, memory, anchor, now, available)
+            if p:
+                return p
+        route = foraging.suggest(bridge, state, max_step=120, now=now)
+        if route and route["kind"] != "sector":
+            p = _plan("move_to", "forage", route["reason"], 80, x=route["x"], z=route["z"])
+            p["forage"] = route
+            if available(p):
+                return p
+    if extreme:  # no viable destination, avoid a random search in extreme weather
+        return thermal_help
+    if not allow_explore:
+        return {"needs_llm": True, "reason": "Kein erreichbarer Versorgungsort bekannt. Route mit der Gruppe klären."}
     if (memory.get("search_returning") or memory.get("search_steps", 0) >= SEARCH_STEPS
             or anchor_distance >= SEARCH_RADIUS):
         if anchor_distance <= 5:
@@ -612,10 +936,13 @@ def choose_action(state, memory, now, agent_name="", allow_explore=True):
         return {"needs_llm": True, "reason": "Bekannter Rückweg blockiert; neue Route benötigt."}
     if _number(memory.get("search_rest_until")) > now:
         return {"needs_llm": False, "reason": "Nach Rueckkehr kurz Umgebung pruefen; naechster Suchsektor folgt."}
-    # Useful landmarks already in sight beat an arbitrary compass step.
-    # Remembered places are not assumed still present or reachable.
-    for place in sorted(nearby, key=lambda e: _distance(npc, e)):
-        if place.get("kind") != "water" or _distance(npc, place) <= 5:
+    if water < 700 and not wells:
+        p = _well_search(npc, memory, anchor, now, available)
+        if p:
+            return p
+    # Do not retry a blocked water_route under a different goal.
+    for place in wells:
+        if water < 2200 or _distance(npc, place) <= 5:
             continue
         if place.get("x") is None or place.get("z") is None:
             continue
@@ -635,7 +962,9 @@ def choose_action(state, memory, now, agent_name="", allow_explore=True):
         n = (order + int(_number(memory.get("search_sector")))) % 8
         angle = math.radians(n * 45)
         tx, tz = px + math.sin(angle) * 60, pz + math.cos(angle) * 60
-        if tx < 0 or tz < 0 or math.hypot(tx - anchor[0], tz - anchor[1]) > 280:
+        if (tx < 0 or tz < 0 or math.hypot(tx - anchor[0], tz - anchor[1]) > 280
+                or ((state.get("world") or {}).get("size_m")
+                    and foraging.bound_target(state, tx, tz) != (tx, tz))):
             continue
         p = _plan("move_to", "explore", "Kurzer Suchbogen in wenig erkundetes Gebiet", 90, x=tx, z=tz)
         if available(p):
@@ -651,6 +980,10 @@ def _record_outcome(memory, pending, state, command, now):
     before, after = pending["before"], _snapshot(state)
     old, npc = before["npc"], after["npc"]
     goal, action = pending["goal"], pending["action"]
+    detail = str(command.get("detail") or "")[:300]
+    no_space = (action == "pickup" and command.get("status") == "failed"
+                and any(phrase in detail.lower() for phrase in ("kein platz", "inventar voll", "inventory full")))
+    opened_only = False
     cn = pending["params"].get("text") or pending["params"].get("item") or ""
     count_delta = _number(after["counts"].get(cn)) - _number(before["counts"].get(cn))
     deltas = {key: round(_number(npc.get(key)) - _number(old.get(key)), 3)
@@ -661,7 +994,7 @@ def _record_outcome(memory, pending, state, command, now):
     if action == "move_to":
         target = (pending["params"]["x"], pending["params"]["z"])
         progress = math.dist(_pos(old), target) - math.dist(_pos(npc), target)
-        arrived = math.dist(_pos(npc), target) <= 2 and progress > .3
+        arrived = math.dist(_pos(npc), target) <= 3 and progress > .3
         verified, evidence = progress >= 3 or arrived, f"Zielannaeherung {progress:.1f} m"
     elif goal == "bleeding":
         verified = _flag(old.get("bleeding")) is True and _flag(npc.get("bleeding")) is False
@@ -683,8 +1016,9 @@ def _record_outcome(memory, pending, state, command, now):
         verified = count_delta > 0 and not lost and command.get("status") == "done"
         evidence = f"{cn}-Zuwachs {count_delta:.1f}; verlorene Inventarklassen: " + (", ".join(lost) or "keine")
         target = pending.get("loot_target") or {"classname": cn, "x": _pos(old)[0], "z": _pos(old)[1]}
-        _remember_loot(memory, target, now, "aufgenommen" if verified else "kein Nettozuwachs",
-                       cooldown=30 if verified else LOOT_REVISIT_SECONDS)
+        if not no_space:
+            _remember_loot(memory, target, now, "aufgenommen" if verified else "kein Nettozuwachs",
+                           cooldown=30 if verified else LOOT_REVISIT_SECONDS)
         # The old Mod could drop a held item to pick another one up. Never
         # chase that self-created ground loot and swap the same pair forever.
         for name in lost:
@@ -696,10 +1030,29 @@ def _record_outcome(memory, pending, state, command, now):
     elif action in ("harvest", "loot_corpse"):
         gain = sum(after["counts"].values()) - sum(before["counts"].values())
         verified, evidence = gain > 0, f"Inventarzuwachs {gain:.1f}"
+    elif action == "share_supply":
+        receiver, category = pending["params"]["target"], pending["params"]["item"]
+        verified = command.get("status") == "done" and count_delta < 0
+        evidence = f"{cn} an {receiver} übergeben" if verified else f"Übergabe an {receiver} nicht bestätigt"
+        memory["cooldowns"][f"share:{receiver}:{category}"] = now + (120 if verified else 45)
+    elif action == "fill_container":
+        def reserve(snapshot):
+            return sum(_number(i.get("quantity")) for i in snapshot["inventory"] if safe_drink(i))
+        gained = reserve(after) - reserve(before)
+        verified = command.get("status") == "done" and gained > 0
+        evidence = f"Trinkvorrat um {gained:.0f} ml verändert"
     elif goal in ("food", "water"):
         vital = "energy" if goal == "food" else "water"
-        verified = deltas.get(vital, 0) > 0 or deltas.get("stomach_volume", 0) > 0
+        verified = command.get("status") == "done" and (deltas.get(vital, 0) > 0
+                    or deltas.get("stomach_volume", 0) > 0 or bool(cn and count_delta < 0))
         evidence = f"{vital}-Delta {deltas.get(vital, 0):.1f}; Magen-Delta {deltas.get('stomach_volume', 0):.1f}"
+        # The mod can finish the first eat by only replacing a sealed can at
+        # frame end. Validate the replacement and use the fresh name next tick.
+        opened_only = (goal == "food" and cn in tactics.CANNED_FOOD and count_delta < 0
+                       and after["counts"].get(cn + "_Opened", 0) > before["counts"].get(cn + "_Opened", 0)
+                       and deltas.get("stomach_volume", 0) <= 0)
+        if opened_only:
+            verified, evidence = True, "Konserve geöffnet, Verzehr noch nicht bestätigt"
     elif goal == "medicine":
         verified = count_delta < 0
         evidence = "Medikamentverbrauch nachgewiesen; Heilung NICHT bestätigt" if verified else evidence
@@ -763,19 +1116,31 @@ def _record_outcome(memory, pending, state, command, now):
         samples = stat["attempts"]
     stat["mean_reward"] += (reward - stat["mean_reward"]) / min(20, samples)
     stat["last_at"] = now
-    stat["retry_after"] = now + (min(600, 30 * 2 ** min(stat["streak"], 4)) if stat["streak"] else 3)
+    stat["retry_after"] = now + (min(600, 30 * 2 ** min(stat["streak"], 4))
+                                 if stat["streak"] and not no_space else 3)
     # Drug effect takes time; consuming more every tick is not treatment.
-    cooldown = 300 if goal == "medicine" else 30 if goal in ("food", "water", "cook") else 0
-    if cooldown:
-        memory["cooldowns"][goal + ":" + pending["params"].get("text", "")] = now + cooldown
-    detail = str(command.get("detail") or "")[:300]
-    if action == "pickup" and "platz" in detail.lower():
-        memory["inventory_full"] = True
+    if goal in ("medicine", "cook"):
+        memory["cooldowns"][goal + ":" + cn] = now + (300 if goal == "medicine" else 30)
+    if goal in ("food", "water") and verified and not opened_only:
+        vital = "energy" if goal == "food" else "water"
+        urgent = (_number(npc.get(vital), 5000) < 700 and _number(npc.get("stomach_volume"), 1000) < 300
+                  and _can_digest(npc))
+        memory["cooldowns"][goal + ":"] = now + (10 if urgent else DIGEST_SECONDS)
+    if no_space:
+        # Capacity belongs to this inventory, not this map location. A player,
+        # consumption or another tool can free a slot between survival ticks.
+        memory.update(inventory_full=True, inventory_size=len(after["inventory"]),
+                      inventory_full_until=now + INVENTORY_RECHECK_SECONDS)
     elif action in ("drop", "pickup", "wear") and verified:
         memory["inventory_full"] = False
-    if goal in ("explore", "explore_site"):
+    if goal in ("explore", "explore_site", "well_search"):
         memory["search_steps"] = memory.get("search_steps", 0) + 1
-    if pending.get("site_key") and (not verified or math.dist(_pos(npc), pending["site_target"]) <= 6):
+    if goal == "rejoin" and not verified:
+        memory["cooldowns"]["rejoin:"] = now + 120
+    if goal in ("forage", "rejoin") and verified:
+        memory.update(anchor=list(_pos(npc)), search_steps=0, search_returning=False)
+    site_radius = 100 if goal == "well_search" else 6
+    if pending.get("site_key") and (not verified or math.dist(_pos(npc), pending["site_target"]) <= site_radius):
         memory["cooldowns"][pending["site_key"]] = now + 300
     if goal == "return" and verified and math.dist(_pos(npc), memory.get("anchor") or _pos(old)) <= 5:
         memory["search_returning"] = False
@@ -796,7 +1161,17 @@ def _record_outcome(memory, pending, state, command, now):
     return episode
 
 
-def survival_tick(bridge, agent_name="", memory_path=None, allow_explore=True, now=None):
+def _reset_local_state(memory):
+    """Keep long-term outcomes, forget routes and temporary constraints from a previous life."""
+    memory.update(anchor=None, search_steps=0, search_returning=False, search_rest_until=0,
+                  places={}, visits={}, cooldowns={}, loot_targets={}, inventory_full=False)
+    for stat in memory["stats"].values():
+        stat.pop("retry_after", None)
+        stat["streak"] = 0
+
+
+def survival_tick(bridge, agent_name="", memory_path=None, allow_explore=True, now=None, *,
+                  allow_supply_trip=False):
     """Short, nonblocking tick. Caller must serialize it against LLM dispatch.
 
     Returns status, reason, needs_llm and optionally action/command_id/learning.
@@ -821,36 +1196,41 @@ def survival_tick(bridge, agent_name="", memory_path=None, allow_explore=True, n
             memory = load_memory(memory_path)
             npc, cmd = state.get("npc", {}), state.get("command", {})
             snapshot_id = [state.get("seq"), state.get("uptime")]
-            if snapshot_id == memory.get("last_snapshot"):
+            previous = memory.get("last_snapshot")
+            map_id = (state.get("world") or {}).get("map_id")
+            changed_map = bool(map_id and memory.get("map_id") != map_id)
+            if map_id:
+                memory["map_id"] = map_id
+            if snapshot_id == previous and not changed_map:
                 return {"status": "stale", "needs_llm": False, "reason": "Warte auf neuen Server-Tick."}
             memory["last_snapshot"] = snapshot_id
             learning = None
             pending = memory.get("pending")
-            restarted = (pending and _number(state.get("uptime")) < _number(pending["before"].get("uptime")))
-            if restarted:
-                memory["episodes"].append({"at": now, "action": pending["action"],
-                                           "status": "server_restarted", "verified": None})
-                memory["pending"] = None
-                pending = None
-                memory["anchor"] = None
-                memory["search_steps"] = 0
-                memory["places"] = {}
-                memory["search_returning"] = False
-                memory["search_rest_until"] = 0
-                memory["loot_targets"] = {}
-            elif pending and _flag(npc.get("alive")) is False:
-                learning = _record_outcome(memory, pending, state,
-                                          {"status": "interrupted", "detail": "Tod"}, now)
-                pending = None
-                memory["anchor"] = None
-                memory["search_steps"] = 0
-                memory["search_returning"] = False
-                memory["search_rest_until"] = 0
+            side = state.get("side_command") or {}
+            rejected = (pending and side.get("id") == pending.get("command_id")
+                        and side.get("status") == "failed")
+            old_uptime = previous[1] if isinstance(previous, list) and len(previous) == 2 else None
+            restarted = _number(state.get("uptime"), math.inf) < _number(old_uptime)
+            if restarted or changed_map:
+                if pending:
+                    memory["episodes"].append({"at": now, "action": pending["action"],
+                                               "status": "server_restarted", "verified": None})
+                    memory["pending"] = pending = None
+                _reset_local_state(memory)
+            elif _flag(npc.get("alive")) is False:
+                if pending:
+                    learning = _record_outcome(memory, pending, state,
+                                              {"status": "interrupted", "detail": "Tod"}, now)
+                    pending = None
+                _reset_local_state(memory)
             elif pending and cmd.get("id") == pending.get("command_id") and cmd.get("status") in ("done", "failed"):
                 learning = _record_outcome(memory, pending, state, cmd, now)
+                if pending.get("forage"):
+                    foraging.finish(bridge, state, pending["forage"],
+                                    cmd["status"] == "done" and learning["verified"], now=now)
                 pending = None
-            elif (pending and cmd.get("id") != pending.get("command_id") and
-                  cmd.get("id") != pending["before"].get("command_id")):
+            elif rejected or (pending and cmd.get("id") != pending.get("command_id") and
+                              cmd.get("id") != pending["before"].get("command_id")):
                 # Another tool took control. That is not evidence the action failed.
                 memory["episodes"].append({"at": now, "action": pending["action"],
                                            "status": "superseded", "verified": None})
@@ -862,22 +1242,60 @@ def survival_tick(bridge, agent_name="", memory_path=None, allow_explore=True, n
                 return {"status": status, "reason": reason, "needs_llm": needs_llm,
                         **({"learning": learning} if learning else {}), **extra}
 
+            if rejected:
+                # The bridge declined an expected_id operation on the side
+                # channel. Leave the main slot alone, even if it is now idle.
+                return finish("busy", "Auftrag gewechselt. Routineaktion wurde nicht ausgeführt.")
+
             for flag in ("alive", "bleeding", "unconscious", "in_vehicle", "following", "fighting"):
                 if flag in npc and _flag(npc[flag]) is None:
                     return finish("unavailable", "Unklares Zustandsflag im Snapshot; keine Routineaktion.")
             if _flag(npc.get("alive")) is not True or _flag(npc.get("unconscious")) is True or _flag(npc.get("in_vehicle")) is True:
                 return finish("inactive", "Tot, bewusstlos oder im Fahrzeug; keine Routineaktion.")
-            if _flag(npc.get("following")) is True or travel_active(bridge):
-                return finish("busy", "Folgeauftrag oder Reise bleibt aktiv.")
+            foraging.observe(bridge, state, now)
+            if travel_active(bridge):
+                # Only the travel worker knows the gap between its own legs.
+                return finish("busy", "Reise bleibt aktiv.")
             if cmd.get("action") == "stop" and not pending:
                 return finish("busy", "Ausdruecklicher Halt bleibt aktiv bis zu einem neuen Auftrag.")
             if cmd.get("status") == "running" and not pending:
                 return finish("busy", "Anderes Werkzeug fuehrt bereits eine Aktion aus.")
+
+            def issue(decision, source, timeout=.2):
+                if getattr(bridge, "cmd_file", None) and os.path.exists(bridge.cmd_file):
+                    return finish("busy", "Mailbox ist belegt.")
+                guard = {}
+                if not pending and _modern_bridge(source, (0, 13, 0)) and cmd.get("id"):
+                    guard["expected_id"] = cmd["id"]
+                command_id = bridge.send(decision["action"], timeout=timeout, **decision["params"], **guard)
+                if decision["goal"] == "return":
+                    memory["search_returning"] = True
+                memory["pending"] = {**decision, "command_id": command_id, "started_at": now,
+                                     "before": _snapshot(source), "key": _key(decision, source)}
+                return finish("started", decision["reason"], action=decision["action"], command_id=command_id,
+                              goal=decision["goal"])
+
+            if _flag(npc.get("following")) is True:
+                # CmdConsume uses the main mailbox but leaves the eAI group
+                # intact. Never run the ordinary loot or movement policy here.
+                current = bridge.read_state() or {}
+                if (not pending and (current.get("command") or {}).get("id") == cmd.get("id")
+                        and _flag((current.get("npc") or {}).get("following")) is True):
+                    portion = carried_meal(current, memory, now)
+                    if portion and not travel_active(bridge):
+                        return issue(portion, current, timeout=0)
+                return finish("busy", "Folgeauftrag bleibt aktiv.")
+            if memory.get("inventory_full") and (
+                    now >= _number(memory.get("inventory_full_until"))
+                    or len(state.get("inventory", [])) < _number(memory.get("inventory_size"))):
+                # Legacy memory had a permanent inventory_full latch and no
+                # timestamp. Reassess such stale snapshots on the first tick.
+                memory["inventory_full"] = False
             if memory.get("anchor") is None:
                 memory["anchor"] = list(_pos(npc))
             elif math.dist(memory["anchor"], _pos(npc)) > 350 and not pending:
                 # A player or LLM moved to a new place; this becomes the local
-                # search origin. The controller itself never exceeds 280 m.
+                # search origin. Long supply trips advance the anchor separately.
                 memory["anchor"] = list(_pos(npc))
                 memory["search_steps"] = 0
                 memory["search_returning"] = False
@@ -889,7 +1307,8 @@ def survival_tick(bridge, agent_name="", memory_path=None, allow_explore=True, n
                                              "kind": e.get("kind")}
                     if e.get("kind") == "water" and _distance(npc, e) <= 5:
                         memory["cooldowns"]["site:" + _cell(_number(e.get("x")), _number(e.get("z")))] = now + 300
-            decision = choose_action(state, memory, now, agent_name, allow_explore)
+            decision = choose_action(state, memory, now, agent_name, allow_explore,
+                                     bridge=bridge, allow_supply_trip=allow_supply_trip)
             if pending:
                 if cmd.get("id") != pending.get("command_id") and now - pending["started_at"] > 10:
                     return finish("handoff", "Befehl noch nicht bestätigt; keine blinde Wiederholung.", True,
@@ -900,23 +1319,23 @@ def survival_tick(bridge, agent_name="", memory_path=None, allow_explore=True, n
                     return finish("handoff", "Eigene Aktion seit drei Minuten ohne Endergebnis; Lage pruefen und neu planen.", True,
                                   action=pending["action"])
                 # Safety can interrupt only our own routine, never player commands.
-                urgent = decision.get("action") and decision.get("priority", 99) <= 2
+                urgent = decision.get("action") and decision.get("priority", 99) <= 4
                 if not urgent or decision.get("priority", 99) >= pending.get("priority", 99):
                     return finish("running", "Eigene Aktion läuft; auf Ergebnis warten.", action=pending["action"])
                 memory["episodes"].append({"at": now, "action": pending["action"],
                                            "status": "safety_interrupted", "verified": None})
             if not decision.get("action"):
+                if decision.get("wait_for_digestion"):
+                    return finish("idle", decision["reason"], wait_for_digestion=True)
                 return finish("handoff" if decision.get("needs_llm") else "idle",
                               decision["reason"], decision.get("needs_llm", False))
-            if getattr(bridge, "cmd_file", None) and os.path.exists(bridge.cmd_file):
-                return finish("busy", "Mailbox ist belegt.")
-            command_id = bridge.send(decision["action"], timeout=.2, **decision["params"])
-            if decision["goal"] == "return":
-                memory["search_returning"] = True
-            memory["pending"] = {**decision, "command_id": command_id, "started_at": now,
-                                 "before": _snapshot(state), "key": _key(decision, state)}
-            return finish("started", decision["reason"], action=decision["action"], command_id=command_id,
-                          goal=decision["goal"])
+            if decision["goal"] in ("forage", "explore", "explore_site", "well_search", "shelter_route", "return", "rejoin"):
+                # The first mission XML lookup takes time. Player RPCs can
+                # change orders during that lookup without using cmd_file.
+                blocked = tactics._explore_block(bridge, bridge.read_state() or {}, cmd.get("id") or "")
+                if blocked:
+                    return finish("busy", blocked)
+            return issue(decision, state)
     except (OSError, TimeoutError, ValueError) as exc:
         return {"status": "error", "needs_llm": False, "reason": f"Survival-Tick: {exc}"}
 

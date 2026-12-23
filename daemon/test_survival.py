@@ -75,6 +75,114 @@ class SurvivalPolicyTests(unittest.TestCase):
         s["inventory"] = [item("TetracyclineAntibiotics", "food", 8)]
         self.assertNotEqual(self.choose(s).get("action"), "eat")
 
+    def test_loose_vehicle_parts_seeds_and_empty_cans_are_not_provisions(self):
+        for cn in ("Truck_01_Door_2_1_OrangeRust", "TomatoSeedsPack", "SodaCan_Empty", "GarageDoor"):
+            for fields in ({}, {"item_kind": "other", "quantity": 1}):
+                with self.subTest(cn=cn, fields=fields):
+                    s = state()
+                    s["nearby"] = [ground(cn, **fields)]
+                    self.assertEqual(tactics.score_ground_item(s["nearby"][0], []), 0)
+                    self.assertNotIn("action", self.choose(s))
+
+    def test_safe_ground_supplies_win_over_unsafe_or_irrelevant_items(self):
+        s = state(energy=200)
+        s["nearby"] = [
+            ground("Apple", distance=1, item_kind="food", food_stage=6, food_safe=0),
+            ground("Pear", distance=1, item_kind="food", frozen=1, food_safe=0),
+            ground("SodaCan_Cola", distance=1, item_kind="drink", quantity=300, liquid_safe=1),
+            ground("DeerSteakMeat", item_kind="food", food_stage=2, food_safe=1, quantity=65)]
+        result = self.choose(s)
+        self.assertEqual((result["goal"], result["params"]["text"]), ("food_supply", "DeerSteakMeat"))
+        s = state(water=200)
+        s["nearby"] = [
+            ground("WaterBottle", distance=2, item_kind="drink", quantity=300, liquid_safe=0),
+            ground("Canteen", distance=3, item_kind="drink", quantity=0, liquid_safe=1),
+            ground("SodaCan_Fronta")]  # older mod: no safety or quantity fields
+        result = self.choose(s)
+        self.assertEqual((result["goal"], result["params"]["text"]), ("water_supply", "SodaCan_Fronta"))
+        s["nearby"][1]["quantity"] = 400
+        self.assertEqual(self.choose(s)["params"]["text"], "Canteen")
+
+    def test_legacy_and_modern_closed_cans_require_an_opener(self):
+        for fields in ({}, {"food_safe": 1, "sealed": 1}, {"food_safe": 1, "is_sealed": 1}):
+            with self.subTest(fields=fields):
+                s = state(energy=200)
+                s["inventory"] = [item("BakedBeansCan", "food", 0, **fields)]
+                self.assertNotIn("action", self.choose(s))
+                s["nearby"] = [ground("CanOpener")]
+                self.assertEqual(self.choose(s)["goal"], "opener_supply")
+                s["inventory"].append(item("CanOpener"))
+                self.assertEqual(self.choose(s)["action"], "eat")
+                s["inventory"].append(item("Pear", "food", 80))
+                self.assertEqual(self.choose(s)["params"]["text"], "Pear")
+        for cn in ("UnknownFoodCan", "UnknownFoodCan_Opened"):
+            self.assertFalse(survival.safe_food(item(cn, "food", 50, food_safe=1), can_open=True))
+        self.assertFalse(survival.safe_food(item("DeerSteakMeat", "food", 0, food_stage=2)))
+
+    def test_ground_opener_makes_sealed_ground_can_viable(self):
+        s = state(energy=200)
+        s["nearby"] = [ground("BakedBeansCan", item_kind="food", is_sealed=1, food_safe=1, quantity=0),
+                       ground("CanOpener", item_kind="other", quantity=0, food_safe=0, liquid_safe=0)]
+        self.assertEqual(self.choose(s)["goal"], "opener_supply")
+        s["inventory"] = [item("CanOpener", quantity=0)]
+        self.assertEqual(self.choose(s)["goal"], "food_supply")
+
+    def test_spoiled_inventory_does_not_count_against_food_reserve(self):
+        s = state(energy=200)
+        s["inventory"] = [item("Pear", "food", 25, food_safe=0, food_stage=6) for _ in range(3)]
+        s["nearby"] = [ground("Pear", item_kind="food", quantity=100, food_safe=1)]
+        self.assertEqual(self.choose(s)["goal"], "food_supply")
+
+    def test_infected_stomach_waits_for_room_for_one_whole_portion(self):
+        for pathogen in ("salmonella", "cholera"):
+            s = state(energy=200, water=200, stomach_volume=51, disease={"agents": {pathogen: 300}})
+            s["inventory"] = [item("Apple", "food", 150)]
+            s["nearby"] = [ground("Well_Pump", "water", 2)]
+            self.assertNotIn("action", self.choose(s))
+            s["npc"]["stomach_volume"] = 20
+            self.assertEqual(self.choose(s)["action"], "drink_well")
+
+    def test_recent_well_is_only_a_bounded_search_hint(self):
+        s = state(water=200)
+        memory = survival._new_memory()
+        well = {"kind": "water", "x": 1140, "z": 1000, "last_seen": 950}
+        memory["places"]["water:22:20"] = well
+        self.assertNotIn("action", self.choose(s, memory))
+        p = self.choose(s, memory, explore=True)
+        self.assertEqual((p["action"], p["goal"]), ("move_to", "well_search"))
+        self.assertLessEqual(p["params"]["x"] - 1000, 60)
+        for x, seen in ((1040, 950), (1241, 950), (1140, 5)):
+            well.update(x=x, last_seen=seen)
+            self.assertEqual(self.choose(s, memory, explore=True)["goal"], "explore")
+
+    def test_arrival_tolerance_still_leaves_wells_and_gardens_in_range(self):
+        for kind, radius, goal in (("water", 4, "water_route"), ("garden", 3, "crop_route")):
+            with self.subTest(kind=kind):
+                s = state(energy=200, water=200)
+                s["nearby"] = [ground("Far", kind, 50, harvestable=True),
+                               ground("Near", kind, 12, harvestable=True)]
+                decision = self.choose(s)
+                self.assertEqual(decision["goal"], goal)
+                short_stop = decision["params"]["z"] - 2.99
+                self.assertLessEqual(abs(1012 - short_stop), radius)
+
+    def test_bleeding_uses_second_option_during_first_aid_backoff(self):
+        s = state(bleeding=True)
+        s["inventory"] = [item("BandageDressing"), item("Rag")]
+        memory = survival._new_memory()
+        first = self.choose(s)
+        memory["stats"][survival._key(first, s)] = {"retry_after": 1100}
+        self.assertEqual(self.choose(s, memory)["params"]["item"], "Rag")
+        s["inventory"] = []
+        s["nearby"] = [ground("Rag", health=0), ground("GarageDoor", distance=1)]
+        self.assertTrue(self.choose(s)["needs_llm"])
+
+    def test_matching_medicine_supply_beats_unrelated_loot(self):
+        s = state(disease={"agents": {"salmonella": 300}, "sick": True})
+        s["inventory"] = [item("CharcoalTablets", "medical", 0)]
+        s["nearby"] = [ground("BandageDressing", distance=1), ground("CharcoalTablets")]
+        self.assertEqual(self.choose(s)["goal"], "medicine_supply")
+
     def test_food_stage_and_liquid_are_checked(self):
         for stage in (None, 1, 5, 6):
             self.assertFalse(survival.safe_food(item("DeerSteakMeat", "food", 100, food_stage=stage)))
@@ -311,6 +419,130 @@ class SurvivalControllerTests(unittest.TestCase):
         self.assertFalse(result["learning"]["verified"])
         self.assertEqual(survival.memory_summary(self.path)["verified_outcomes"], 0)
         self.assertEqual(len(bridge.sent), 1)
+
+    def test_can_opening_is_not_a_meal_and_continues_with_new_class(self):
+        s = state(energy=200)
+        s["inventory"] = [item("BakedBeansCan", "food", 0, is_sealed=1, food_safe=1), item("CanOpener")]
+        bridge = self.bridge(s)
+        self.tick(bridge)
+        bridge.advance()
+        bridge.snapshot["inventory"][0] = item("BakedBeansCan_Opened", "food", 300, is_sealed=0, food_safe=1)
+        step = self.tick(bridge, 1005)
+        self.assertTrue(step["learning"]["verified"])
+        self.assertIn("geöffnet", step["learning"]["evidence"])
+        self.assertEqual(bridge.sent, [("eat", {"text": "BakedBeansCan"}),
+                                       ("eat", {"text": "BakedBeansCan_Opened"})])
+        bridge.advance(stomach_volume=150)
+        self.assertTrue(self.tick(bridge, 1010)["learning"]["verified"])
+        self.assertEqual(len(bridge.sent), 2)
+
+    def test_one_garden_harvest_is_collected_and_eaten_before_another(self):
+        s = state(energy=200)
+        garden = ground("GardenPlot", "garden", 25, harvestable=True)
+        s["nearby"] = [garden]
+        bridge = self.bridge(s)
+        self.assertEqual(self.tick(bridge, explore=True)["goal"], "crop_route")
+        # Simulate the mod's early stop and a plot with multiple ripe plants.
+        bridge.advance(pos_z=1022.01)
+        garden["distance"] = 2.99
+        self.assertEqual(self.tick(bridge, 1005, True)["action"], "harvest_crops")
+        bridge.advance()
+        s["nearby"].append(ground("Tomato", distance=2, item_kind="food", quantity=100, food_safe=1))
+        self.assertEqual(self.tick(bridge, 1010, True)["action"], "pickup")
+        bridge.advance()
+        s["nearby"].pop()
+        s["inventory"] = [item("Tomato", "food", 100, food_safe=1)]
+        self.assertEqual(self.tick(bridge, 1015, True)["action"], "eat")
+        bridge.advance(stomach_volume=80)
+        s["inventory"] = []
+        self.assertTrue(self.tick(bridge, 1020, True)["wait_for_digestion"])
+        self.assertEqual(len(bridge.sent), 4)
+
+    def test_digestion_cooldown_applies_across_food_types_but_not_to_failure(self):
+        for status in ("done", "failed"):
+            with self.subTest(status=status):
+                self.path = os.path.join(self.tmp.name, status + ".json")
+                s = state(energy=200)
+                s["inventory"] = [item("Apple", "food", 80), item("Pear", "food", 80)]
+                bridge = self.bridge(s)
+                self.tick(bridge)
+                bridge.advance(status, stomach_volume=80 if status == "done" else 0)
+                self.tick(bridge, 1005)
+                self.assertEqual(len(bridge.sent), 1 if status == "done" else 2)
+
+    def test_well_preserves_bottle_and_prevents_wandering_between_portions(self):
+        s = state(water=200)
+        s["inventory"] = [item("Canteen", "drink", 300, liquid_safe=1)]
+        s["nearby"] = [ground("Well_Pump", "water", 3.8), ground("SodaCan_Fronta", distance=20)]
+        bridge = self.bridge(s)
+        self.assertEqual(self.tick(bridge, explore=True)["action"], "drink_well")
+        bridge.advance(stomach_volume=150)
+        wait = self.tick(bridge, 1005, explore=True)
+        self.assertEqual(wait["status"], "idle")
+        self.assertIs(wait["wait_for_digestion"], True)
+        bridge.advance(stomach_volume=50, water=300)
+        self.assertEqual(self.tick(bridge, 1015, explore=True)["action"], "drink_well")
+        self.assertEqual([a for a, _ in bridge.sent], ["drink_well", "drink_well"])
+
+    def test_digest_wait_flag_is_clear_during_regular_idle_and_bleeding(self):
+        bridge = self.bridge(state())
+        self.assertNotIn("wait_for_digestion", self.tick(bridge))
+        bridge.advance(stomach_volume=900, energy=200)
+        wait = self.tick(bridge, 1005)
+        self.assertIs(wait["wait_for_digestion"], True)
+        self.assertFalse(wait["needs_llm"])
+        bridge.advance(bleeding=True)
+        urgent = self.tick(bridge, 1010)
+        self.assertTrue(urgent["needs_llm"])
+        self.assertNotIn("wait_for_digestion", urgent)
+
+    def test_fire_interrupts_own_routine_and_leaves_clearance_at_early_stop(self):
+        bridge = self.bridge(state())
+        self.tick(bridge, explore=True)
+        bridge.advance("running")
+        bridge.snapshot["nearby"] = [ground("Fireplace", "fire_burning", 1)]
+        self.assertEqual(self.tick(bridge, 1005)["goal"], "heat_safety")
+        self.assertGreaterEqual(1001 - bridge.sent[-1][1]["z"] - 3, 5)
+
+    def test_no_space_rechecked_after_freed_slot_or_timeout(self):
+        for free_slot, now in ((True, 1010), (False, 1066)):
+            with self.subTest(free_slot=free_slot):
+                self.path = os.path.join(self.tmp.name, f"capacity{now}.json")
+                s = state()
+                s["inventory"] = [item("Pear", "food", 20)]
+                s["nearby"] = [ground("Apple")]
+                bridge = self.bridge(s)
+                self.tick(bridge)
+                bridge.advance("failed")
+                bridge.snapshot["command"]["detail"] = "Inventar und Haende voll - kein Platz fuer Apple"
+                self.assertEqual(self.tick(bridge, 1005)["status"], "handoff")
+                bridge.advance()
+                if free_slot:
+                    bridge.snapshot["inventory"] = []
+                self.assertEqual(self.tick(bridge, now)["action"], "pickup")
+                self.assertEqual(len(bridge.sent), 2)
+
+    def test_legacy_permanent_inventory_lock_expires(self):
+        memory = survival._new_memory()
+        memory["inventory_full"] = True
+        survival._save(self.path, memory)
+        s = state()
+        s["nearby"] = [ground("Apple")]
+        self.assertEqual(self.tick(self.bridge(s))["action"], "pickup")
+
+    def test_restart_without_pending_releases_local_constraints_only(self):
+        memory = survival._new_memory()
+        memory.update(last_snapshot=[50, 900], anchor=[1050, 1000], inventory_full=True,
+                      inventory_full_until=1100, cooldowns={"water:": 1025},
+                      episodes=[{"action": "drink", "verified": True}])
+        survival._save(self.path, memory)
+        s = state(water=200)
+        s["nearby"] = [ground("Well_Pump", "water", 2)]
+        self.assertEqual(self.tick(self.bridge(s))["action"], "drink_well")
+        restored = survival.load_memory(self.path)
+        self.assertFalse(restored["inventory_full"])
+        self.assertEqual(restored["episodes"], memory["episodes"])
+        self.assertEqual(restored["anchor"], [1000, 1000])
 
     def test_hand_swap_is_not_success_and_dropped_fruit_is_not_chased(self):
         s = state()

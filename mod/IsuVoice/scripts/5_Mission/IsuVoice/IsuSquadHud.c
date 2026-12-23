@@ -1,35 +1,90 @@
-// IsuVoice - Kompakte Squad-Uebersicht am Bildschirmrand (Client).
-//
-// Ein festes Panel mit einer Zeile pro bekanntem Agenten: Farb-Chip in
-// Identitaetsfarbe, Name, HP-Balken, Distanz zum lokalen Spieler, aktuelle
-// Aktion und Gedankenzeile (zweizeilig, umbrechend). Datenquelle ist
-// AUSSCHLIESSLICH der bestehende IsuNametagStore (gefuellt von
-// RPC_NAMETAG/RPC_INTENT/RPC_AGENTPOS) - kein eigener Server-RPC, reine
-// Zweitverwertung der Nameplate-Daten. Agenten ausserhalb der Netzwerk-
-// Bubble (Objekt auf dem Client nicht repliziert) erscheinen mit der per
-// RPC_AGENTPOS gefunkten Position und "(fern)" hinter dem Namen; ohne
-// diesen RPC (alter Server) nur replizierte Agenten. Getrieben von
-// MissionGameplay.OnUpdate (IsuArenaMenu.c), Dreifach-Schalter "HUD" im Arena-Menue
-// (IsuArenaMenu.s_SquadHudMode: 0=OFF, 1=LEFT, 2=RIGHT - Default rechts
-// oben, damit das Discord-Overlay links oben frei bleibt). Rein Client-seitig.
+// Client-side squad overview. One reusable native row per visible agent.
+// RPC slots 0..3 identify colours, but slot 7 is shared by all other agents.
+// Never use that slot as a row index. All data comes from IsuNametagStore.
+class IsuSquadRow
+{
+	Widget root;
+	ImageWidget chip;
+	ImageWidget fill;
+	TextWidget nameLabel;
+	TextWidget distanceLabel;
+	TextWidget actionLabel;
+	TextWidget hpLabel;
+	TextWidget intentLabel;
+	float scale;
+	string lastName;
+	string lastSuffix;
+
+	bool Create()
+	{
+		root = GetGame().GetWorkspace().CreateWidgets("IsuVoice/GUI/isu_squad_hud.layout");
+		if (!root)
+			return false;
+		root.Show(false);
+		chip = ImageWidget.Cast(root.FindAnyWidget("SqChip"));
+		fill = ImageWidget.Cast(root.FindAnyWidget("SqHpFill"));
+		nameLabel = TextWidget.Cast(root.FindAnyWidget("SqName"));
+		distanceLabel = TextWidget.Cast(root.FindAnyWidget("SqDist"));
+		actionLabel = TextWidget.Cast(root.FindAnyWidget("SqAct"));
+		hpLabel = TextWidget.Cast(root.FindAnyWidget("SqHp"));
+		intentLabel = TextWidget.Cast(root.FindAnyWidget("SqIntent"));
+		if (!chip || !fill || !nameLabel || !distanceLabel || !actionLabel || !hpLabel || !intentLabel)
+		{
+			root.Unlink();
+			root = null;
+			return false;
+		}
+		scale = 0;
+		return true;
+	}
+
+	// All children use relative positioning. Only the root and font sizes
+	// need adjustment, even if DayZ pre-scaled the template when loading.
+	void Fit(float px, float py, float width, float height, float factor)
+	{
+		if (scale != factor)
+		{
+			scale = factor;
+			root.SetScreenSize(width * scale, height * scale);
+			Widget child = root.GetChildren();
+			while (child)
+			{
+				TextWidget text = TextWidget.Cast(child);
+				if (text)
+					text.SetTextExactSize(Math.Round(text.GetUserID() * scale));
+				child = child.GetSibling();
+			}
+			lastName = "";
+		}
+		root.SetScreenPos(px, py);
+		if (!root.IsVisible())
+			root.Show(true);
+	}
+
+	void SetName(string value, string suffix)
+	{
+		if (value == lastName && suffix == lastSuffix)
+			return;
+		IsuCommandText.Fit(nameLabel, value, suffix);
+		lastName = value;
+		lastSuffix = suffix;
+	}
+}
 
 class IsuSquadHud
 {
 	static ref IsuSquadHud s_Inst;
-	const int ROWS = 6;
-	// Muss zur Zeilenbreite im Layout (isu_squad_hud.layout, SqRow/SqBg)
-	// passen - wird fuer die Rechts-Ausrichtung (RIGHT) gebraucht.
-	const float PANEL_W = 340.0;
+	const float PANEL_W = 360.0;
+	const float ROW_H = 64.0;
+	const float PITCH = 68.0;
 	const float EDGE_MARGIN = 16.0;
+	const int UPDATE_MS = 200;
 
-	protected Widget m_Root;
-	protected ref array<Widget> m_Rows;
-	protected ref array<ImageWidget> m_Chips;
-	protected ref array<TextWidget> m_Names;
-	protected ref array<TextWidget> m_Dists;
-	protected ref array<TextWidget> m_Acts;
-	protected ref array<TextWidget> m_Intents;
-	protected ref array<ImageWidget> m_HpFills;
+	protected ref array<ref IsuSquadRow> m_Rows = new array<ref IsuSquadRow>();
+	protected ref array<IsuAgentTag> m_Active = new array<IsuAgentTag>();
+	protected ref array<Object> m_Actors = new array<Object>();
+	protected int m_LastUpdate = -1;
+	protected int m_LastMode = -1;
 
 	static void Tick()
 	{
@@ -38,55 +93,7 @@ class IsuSquadHud
 		s_Inst.Update();
 	}
 
-	protected void Ensure()
-	{
-		if (m_Root)
-			return;
-
-		m_Root = GetGame().GetWorkspace().CreateWidgets("IsuVoice/GUI/isu_squad_hud.layout");
-		if (!m_Root)
-			return;
-
-		m_Rows = new array<Widget>();
-		m_Chips = new array<ImageWidget>();
-		m_Names = new array<TextWidget>();
-		m_Dists = new array<TextWidget>();
-		m_Acts = new array<TextWidget>();
-		m_Intents = new array<TextWidget>();
-		m_HpFills = new array<ImageWidget>();
-
-		for (int i = 0; i < ROWS; i++)
-		{
-			Widget row = m_Root.FindAnyWidget("SqRow" + i.ToString());
-			m_Rows.Insert(row);
-			m_Chips.Insert(ImageWidget.Cast(m_Root.FindAnyWidget("SqChip" + i.ToString())));
-			m_Names.Insert(TextWidget.Cast(m_Root.FindAnyWidget("SqName" + i.ToString())));
-			m_Dists.Insert(TextWidget.Cast(m_Root.FindAnyWidget("SqDist" + i.ToString())));
-			m_Acts.Insert(TextWidget.Cast(m_Root.FindAnyWidget("SqAct" + i.ToString())));
-			// SqIntent ist im Layout ein MultilineTextWidgetClass (wrap 1, zwei
-			// Zeilen); MultilineTextWidget erbt von TextWidget, der Cast auf
-			// TextWidget reicht (gleiches Muster wie Speech in IsuNameplateHud).
-			m_Intents.Insert(TextWidget.Cast(m_Root.FindAnyWidget("SqIntent" + i.ToString())));
-			m_HpFills.Insert(ImageWidget.Cast(m_Root.FindAnyWidget("SqHpFill" + i.ToString())));
-			if (row)
-				row.Show(false);
-
-			// Dunkler 1px-Umriss (SDF-Font) EINMALIG beim Anlegen - gleiche
-			// Lesbarkeits-Massnahme wie bei den Namensschildern; das halb-
-			// transparente Zeilen-Bg allein reicht bei Tageslicht nicht.
-			if (m_Names[i])
-				m_Names[i].SetOutline(1, 0xC0000000);
-			if (m_Dists[i])
-				m_Dists[i].SetOutline(1, 0xC0000000);
-			if (m_Acts[i])
-				m_Acts[i].SetOutline(1, 0xC0000000);
-			if (m_Intents[i])
-				m_Intents[i].SetOutline(1, 0xC0000000);
-		}
-	}
-
-	// Gleiche Zuordnung wie IsuNameplateHud.ActionText (actionId aus RPC_NAMETAG).
-	protected string ActionText(int actionId)
+	static string ActionText(int actionId)
 	{
 		if (actionId == 0) return IsuUiText.Choose("fighting", "kämpft");
 		if (actionId == 1) return IsuUiText.Choose("looting", "lootet");
@@ -95,178 +102,159 @@ class IsuSquadHud
 		return IsuUiText.Choose("waiting", "wartet");
 	}
 
+	protected int SlotFor(IsuAgentTag tag)
+	{
+		if (tag.slot >= 0 && tag.slot <= 3)
+			return tag.slot;
+		int byName = IsuArenaMenu.s_Names.Find(tag.name);
+		if (byName >= 0)
+			return byName;
+		return IsuArenaMenu.s_AgentIds.Count();
+	}
+
 	protected int SlotColor(int slot)
 	{
-		if (slot >= 0 && slot <= 3)
+		if (slot >= 0 && slot < IsuArenaMenu.s_ColR.Count())
 			return ARGBF(1.0, IsuArenaMenu.s_ColR[slot], IsuArenaMenu.s_ColG[slot], IsuArenaMenu.s_ColB[slot]);
-		return ARGBF(1.0, 0.80, 0.82, 0.85);
+		return ARGB(255, 171, 195, 200);
 	}
 
 	protected int HpColor(int hp)
 	{
-		if (hp >= 60) return ARGBF(1.0, 0.48, 0.78, 0.30);
-		if (hp >= 30) return ARGBF(1.0, 0.94, 0.70, 0.25);
-		return ARGBF(1.0, 0.88, 0.30, 0.28);
+		if (hp > 60) return ARGB(255, 97, 228, 195);
+		if (hp > 30) return ARGB(255, 255, 202, 110);
+		return ARGB(255, 255, 139, 128);
+	}
+
+	protected void Collect(int nowMs)
+	{
+		m_Active.Clear();
+		m_Actors.Clear();
+		foreach (string key, IsuAgentTag t : IsuNametagStore.s_Agents)
+		{
+			if (IsuNametagStore.IsStale(t, nowMs) || t.name == "")
+				continue;
+			Object obj = GetGame().GetObjectByNetworkId(t.low, t.high);
+			if (!obj && !t.hasPos)
+				continue;
+
+			// Stable arena order, no gaps for inactive slots. Even unknown
+			// names get distinct rows in the order received.
+			int order = SlotFor(t);
+			int index = m_Active.Count();
+			while (index > 0 && SlotFor(m_Active[index - 1]) > order)
+				index--;
+			if (index == m_Active.Count())
+			{
+				m_Active.Insert(t);
+				m_Actors.Insert(obj);
+			}
+			else
+			{
+				m_Active.InsertAt(t, index);
+				m_Actors.InsertAt(obj, index);
+			}
+			if (m_Active.Count() >= IsuArenaMenu.s_AgentIds.Count())
+				break;
+		}
+	}
+
+	protected void HideFrom(int first)
+	{
+		for (int i = first; i < m_Rows.Count(); i++)
+		{
+			Widget root = m_Rows[i].root;
+			if (root && root.IsVisible())
+				root.Show(false);
+		}
+	}
+
+	protected void DrawRow(IsuSquadRow row, IsuAgentTag t, Object obj, Man player)
+	{
+		string suffix = "";
+		vector apos = t.pos;
+		if (obj)
+			apos = obj.GetPosition();
+		else
+			suffix = " " + IsuUiText.Choose("(far)", "(fern)");
+		row.SetName(t.name, suffix);
+		row.chip.SetColor(SlotColor(SlotFor(t)));
+		string distTxt = "-";
+		if (player)
+		{
+			vector pp = player.GetPosition();
+			int dist = Math.Round(vector.Distance(pp, apos));
+			distTxt = dist.ToString() + " m";
+			if (dist >= 10000)
+			{
+				int distKm = Math.Round(dist / 1000.0);
+				distTxt = distKm.ToString() + " km";
+			}
+		}
+		row.distanceLabel.SetText(distTxt);
+		row.actionLabel.SetText(ActionText(t.actionId));
+		int hp = Math.Clamp(t.hp, 0, 100);
+		int color = HpColor(hp);
+		row.hpLabel.SetText(hp.ToString() + "%");
+		row.hpLabel.SetColor(color);
+		row.fill.SetSize(hp / 100.0, 1);
+		row.fill.SetColor(color);
+		row.fill.Show(hp > 0);
+		row.intentLabel.SetText(t.intent);
 	}
 
 	void Update()
 	{
-		// Schalter OFF -> nur verstecken, keine Widgets anlegen.
-		if (IsuArenaMenu.s_SquadHudMode == 0)
+		int mode = IsuArenaMenu.s_SquadHudMode;
+		// At small resolutions a row can cover buttons. Keep the chosen HUD
+		// side and restore it automatically once our menus close.
+		UIScriptedMenu current = GetGame().GetUIManager().GetMenu();
+		if (IsuRadialMenu.Cast(current) || IsuArenaMenu.Cast(current))
+			mode = 0;
+		if (mode == 0)
 		{
-			if (m_Root)
-				m_Root.Show(false);
+			if (m_LastMode != 0)
+				HideFrom(0);
+			m_LastMode = 0;
 			return;
 		}
-
-		Ensure();
-		if (!m_Root)
+		// Network data changes about every 3 s. Five refreshes per second
+		// keep metre distances current without repainting every frame.
+		int nowMs = GetGame().GetTime();
+		if (mode == m_LastMode && nowMs >= m_LastUpdate && nowMs - m_LastUpdate < UPDATE_MS)
 			return;
-
-		// Position jeden Update-Tick neu setzen (billig): LEFT = bisherige
-		// linke Position, RIGHT = rechts oben buendig. So folgt das Panel
-		// auch einem Aufloesungswechsel ohne eigenes Event. Das Root-Panel
-		// ist ein normales screen-space FrameWidget (EXACTPOS im Layout),
-		// SetPos funktioniert hier - anders als bei den projizierten
-		// Nameplates.
+		m_LastMode = mode;
+		m_LastUpdate = nowMs;
+		Collect(nowMs);
+		int count = m_Active.Count();
+		HideFrom(count);
+		if (count == 0)
+			return;
 		int scrW, scrH;
 		GetScreenSize(scrW, scrH);
+		if (scrW <= 32 || scrH <= 32)
+			return;
+
+		float total = (count - 1) * PITCH + ROW_H;
+		float factor = Math.Min(1.0, Math.Min((scrW - 2 * EDGE_MARGIN) / PANEL_W, (scrH - 2 * EDGE_MARGIN) / total));
 		float px = EDGE_MARGIN;
-		float py = 180.0;
-		if (IsuArenaMenu.s_SquadHudMode == 2)
+		float py = Math.Min(180.0, scrH - EDGE_MARGIN - total * factor);
+		if (mode == 2)
 		{
-			px = scrW - PANEL_W - EDGE_MARGIN;
+			px = scrW - PANEL_W * factor - EDGE_MARGIN;
 			py = EDGE_MARGIN;
 		}
-		m_Root.SetPos(px, py);
 
-		// Erst alle Zeilen verstecken, dann sichtbare Agenten ihrem festen
-		// Slot zuweisen (0..3 Identitaet, 4..5 Ueberlauf) - gleiche Slot-
-		// Logik wie die Namensschilder, kein Zeilen-Springen zwischen Frames.
-		for (int h = 0; h < ROWS; h++)
-		{
-			if (m_Rows[h])
-				m_Rows[h].Show(false);
-		}
-
-		vector pp = vector.Zero;
-		bool hasPlayer = false;
 		Man player = GetGame().GetPlayer();
-		if (player)
+		for (int i = 0; i < count; i++)
 		{
-			pp = player.GetPosition();
-			hasPlayer = true;
+			if (i >= m_Rows.Count())
+				m_Rows.Insert(new IsuSquadRow());
+			IsuSquadRow row = m_Rows[i];
+			if (!row.root && !row.Create())
+				continue;
+			row.Fit(px, py + i * PITCH * factor, PANEL_W, ROW_H, factor);
+			DrawRow(row, m_Active[i], m_Actors[i], player);
 		}
-
-		int overflow = 4;
-		int visible = 0;
-		int nowMs = GetGame().GetTime();
-
-		foreach (string key, IsuAgentTag t : IsuNametagStore.s_Agents)
-		{
-			// Abgelaufen (kein Server-RPC seit 10 s) oder noch ohne Namen
-			// (Position/Intent kam vor dem ersten Nametag-RPC): still
-			// ueberspringen. Das Abraeumen abgelaufener Keys uebernimmt
-			// IsuNameplateHud (laeuft im selben Tick davor).
-			if (IsuNametagStore.IsStale(t, nowMs))
-				continue;
-			if (t.name == "")
-				continue;
-
-			// Repliziert (in der Netzwerk-Bubble): Live-Position vom Objekt.
-			// Sonst die letzte per RPC_AGENTPOS gefunkte Position, Zeile mit
-			// Zusatz "(fern)". Ein alter Server ohne RPC_AGENTPOS liefert keine
-			// Position -> wie bisher nur replizierte Agenten anzeigen.
-			Object obj = GetGame().GetObjectByNetworkId(t.low, t.high);
-			if (!obj && !t.hasPos)
-				continue;
-			bool isFar = true;
-			vector apos = t.pos;
-			if (obj)
-			{
-				isFar = false;
-				apos = obj.GetPosition();
-			}
-
-			int row;
-			if (t.slot >= 0 && t.slot <= 3)
-			{
-				row = t.slot;
-			}
-			else
-			{
-				row = overflow;
-				if (overflow < ROWS - 1)
-					overflow++;
-			}
-			if (row < 0 || row >= ROWS)
-				continue;
-
-			Widget rw = m_Rows[row];
-			if (!rw)
-				continue;
-			rw.Show(true);
-			visible++;
-
-			ImageWidget chip = m_Chips[row];
-			if (chip)
-				chip.SetColor(SlotColor(t.slot));
-
-			// "(fern)" steht hinter dem Namen statt hinter der Distanz: SqDist
-			// ist im Layout nur 70 px breit ("1460 m" fuellt es), ein Zusatz
-			// liefe in die Aktionsspalte. SqName hat 130 px.
-			TextWidget nm = m_Names[row];
-			if (nm)
-			{
-				string nameTxt = t.name;
-				if (isFar)
-					nameTxt = nameTxt + " " + IsuUiText.Choose("(far)", "(fern)");
-				nm.SetText(nameTxt);
-				nm.SetColor(SlotColor(t.slot));
-			}
-
-			TextWidget dt = m_Dists[row];
-			if (dt)
-			{
-				if (hasPlayer)
-				{
-					// Ferne Agenten koennen ueber 10 km weg sein ("12345 m"
-					// sprengt die 70-px-Spalte) -> ab 10 km ganze Kilometer.
-					int dist = Math.Round(vector.Distance(pp, apos));
-					string distTxt = dist.ToString() + " m";
-					if (dist >= 10000)
-					{
-						int distKm = dist / 1000;
-						distTxt = distKm.ToString() + " km";
-					}
-					dt.SetText(distTxt);
-				}
-				else
-				{
-					dt.SetText("-");
-				}
-			}
-
-			TextWidget ac = m_Acts[row];
-			if (ac)
-				ac.SetText(ActionText(t.actionId) + "   " + t.hp.ToString() + "%");
-
-			ImageWidget hf = m_HpFills[row];
-			if (hf)
-			{
-				// Track ist im Layout 60 px breit (SqHpBg) - Fill skaliert darauf.
-				float w = 60.0 * Math.Clamp(t.hp, 0, 100) / 100.0;
-				hf.SetSize(w, 5);
-				hf.SetColor(HpColor(t.hp));
-			}
-
-			TextWidget it = m_Intents[row];
-			if (it)
-				// Generated intentions keep their original language and content.
-				it.SetText(t.intent);
-		}
-
-		// Ohne aktive Agenten verschwindet das Panel komplett (kein leerer Kasten).
-		m_Root.Show(visible > 0);
 	}
 }

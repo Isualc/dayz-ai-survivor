@@ -20,7 +20,8 @@ class RunnerIntegrationTests(unittest.TestCase):
                  patch.object(run_agent, "AGENT_HOME", folder), \
                  patch.object(run_agent, "spawn_provider") as native, \
                  patch.object(run_agent.subprocess, "Popen") as claude:
-                for model in ("codex/default", "gemini-cli/default", "mistral/mistral-small-latest", "moonshot/kimi-k2.6"):
+                for model in ("codex/default", "gemini-cli/default", "mistral/mistral-small-latest",
+                              "moonshot/kimi-k2.6", "deepseek/deepseek-flash", "deepseek/deepseek-v4-pro"):
                     result = run_agent.spawn_claude("mcp.json", model, turn_limit=4)
                     self.assertIs(result, native.return_value)
                     self.assertEqual(native.call_args.args[1], model)
@@ -28,7 +29,7 @@ class RunnerIntegrationTests(unittest.TestCase):
                     self.assertEqual(native.call_args.kwargs["turn_limit"], 4)
                 claude.assert_not_called()
 
-    def test_fable_51_uses_adaptive_thinking_even_if_ui_off(self):
+    def test_always_adaptive_models_and_credential_isolation(self):
         with tempfile.TemporaryDirectory() as folder:
             persona = Path(folder) / "persona.md"
             persona.write_text("Survivor", encoding="utf-8")
@@ -36,14 +37,37 @@ class RunnerIntegrationTests(unittest.TestCase):
             with patch.object(run_agent, "PERSONA_FILE", str(persona)), \
                  patch.object(run_agent, "AGENT_HOME", folder), \
                  patch.object(run_agent, "AGENT_THINKING", 0), \
-                 patch.dict(os.environ, {"MAX_THINKING_TOKENS": "0"}, clear=True), \
+                 patch.dict(os.environ, {"MAX_THINKING_TOKENS": "0", "ANTHROPIC_API_KEY": "example",
+                                         "DEEPSEEK_API_KEY": "unrelated", "MISTRAL_API_KEY": "unrelated"}, clear=True), \
                  patch.object(run_agent.subprocess, "Popen") as popen:
-                run_agent.spawn_claude("mcp.json", "api/fable-5.1")
-                args, kwargs = popen.call_args
-                self.assertIn("claude-fable-5-1", args[0])
-                self.assertEqual(args[0][args[0].index("--effort") + 1], "low")
-                self.assertNotIn("MAX_THINKING_TOKENS", kwargs["env"])
-                kwargs["stderr"].close()
+                for selector, expected in (("api/fable-5.1", "claude-fable-5-1"),
+                                           ("fable-5.2", "claude-fable-5-2"),
+                                           ("api/opus", "claude-opus-5-6"), ("opus", "opus")):
+                    with self.subTest(selector=selector):
+                        run_agent.spawn_claude("mcp.json", selector)
+                        args, kwargs = popen.call_args
+                        kwargs["stderr"].close()
+                        self.assertIn(expected, args[0])
+                        self.assertEqual(args[0][args[0].index("--effort") + 1], "low")
+                        self.assertNotIn("MAX_THINKING_TOKENS", kwargs["env"])
+                        self.assertNotIn("DEEPSEEK_API_KEY", kwargs["env"])
+                        self.assertNotIn("MISTRAL_API_KEY", kwargs["env"])
+                        self.assertEqual("ANTHROPIC_API_KEY" in kwargs["env"], selector.startswith("api/"))
+
+    def test_only_resolved_hunger_or_thirst_can_clear_before_dispatch(self):
+        events = ["DURST: Wasser nur noch 800.", "HUNGER: Energie nur noch 61.",
+                  "CHAT von Test", "DU BLUTEST", "GEFAHR: Ereignis"]
+        self.assertEqual(run_agent._pending_needs(events, {}), events)
+        self.assertEqual(run_agent._pending_needs(events, {"npc": {"water": 860, "energy": None}}), events)
+        self.assertEqual(run_agent._pending_needs(events, {"npc": {"water": 925}}), events[1:])
+        self.assertEqual(run_agent._pending_needs(events, {"npc": {"water": 950, "energy": 1150}}), events[2:])
+
+    def test_local_wait_is_bounded_and_releases_on_handoff(self):
+        for step in ({"status": "idle", "wait_for_digestion": True}, {"status": "started"}):
+            self.assertEqual(run_agent._routine_hold_seconds(step, 5), 5)
+            self.assertEqual(run_agent._routine_hold_seconds(step, 30), 10)
+        for status in ("handoff", "error", "idle", "stale"):
+            self.assertEqual(run_agent._routine_hold_seconds({"status": status}, 5), 0)
 
     def test_aliases_and_unknown_provider(self):
         self.assertEqual(run_agent.resolve_backend("fable-5.1")[0], "claude-fable-5-1")
@@ -173,6 +197,22 @@ class ObservationTests(unittest.TestCase):
         self.assertIn("Item20", full)
         self.assertNotIn("Item20", compact)
         self.assertIn("ERNTEREIF", full)
+
+    def test_ground_food_safety_and_sealed_cans(self):
+        state = self.state()
+        can = {"classname": "BakedBeansCan", "quantity": 0, "kind": "food", "is_sealed": True}
+        state["inventory"] = [can]
+        state["nearby"] = [
+            {"classname": "Pear", "kind": "item", "item_kind": "food", "food_safe": 0, "food_stage": 6},
+            {"classname": "SodaCan_Cola", "kind": "item", "item_kind": "drink", "liquid_safe": True, "quantity": 0}]
+        text, _ = bridge.format_observation(state)
+        self.assertIn("verschlossen", text)
+        self.assertNotIn("x0", text)
+        self.assertIn("VERDORBEN, NICHT SICHER ESSBAR", text)
+        self.assertIn("{drink} (leer)", text)
+        before = bridge.inventory_signature(state)
+        can["is_sealed"] = False
+        self.assertNotEqual(before, bridge.inventory_signature(state))
 
     def test_food_change_invalidates_delta_and_is_visible(self):
         state = self.state()

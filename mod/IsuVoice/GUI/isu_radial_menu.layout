@@ -1,6 +1,6 @@
 FrameWidgetClass IsuRadialRoot {
  position 0 0
- size 820 620
+ size 840 500
  hexactpos 1
  vexactpos 1
  hexactsize 1
@@ -9,29 +9,106 @@ FrameWidgetClass IsuRadialRoot {
  {
   ImageWidgetClass RadialBackground {
    position 0 0
-   size 820 620
+   size 840 500
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.047 0.063 0.055 0.99
+   color 0.047 0.075 0.086 0.95
+   mode blend
+  }
+  ImageWidgetClass RadialHeaderBand {
+   position 0 0
+   size 840 64
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
+   ignorepointer 1
+   color 0.082 0.129 0.145 1
    mode blend
   }
   ImageWidgetClass RadialTopRule {
-   position 32 20
-   size 40 3
+   position 0 0
+   size 840 3
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.714 0.835 0.604 1
+   color 0.380 0.894 0.765 1
+   mode blend
+  }
+  ImageWidgetClass RadialSignal0 {
+   position 24 29
+   size 4 8
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
+   ignorepointer 1
+   color 0.380 0.894 0.765 1
+   mode blend
+  }
+  ImageWidgetClass RadialSignal1 {
+   position 30 24
+   size 4 18
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
+   ignorepointer 1
+   color 0.380 0.894 0.765 1
+   mode blend
+  }
+  ImageWidgetClass RadialSignal2 {
+   position 36 17
+   size 4 32
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
+   ignorepointer 1
+   color 0.380 0.894 0.765 1
+   mode blend
+  }
+  ImageWidgetClass RadialSignal3 {
+   position 42 25
+   size 4 16
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
+   ignorepointer 1
+   color 0.380 0.894 0.765 1
+   mode blend
+  }
+  ImageWidgetClass RadialSignal4 {
+   position 48 21
+   size 4 24
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
+   ignorepointer 1
+   color 0.380 0.894 0.765 1
+   mode blend
+  }
+  ImageWidgetClass RadialSignal5 {
+   position 54 28
+   size 4 10
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
+   ignorepointer 1
+   color 0.380 0.894 0.765 1
    mode blend
   }
   TextWidgetClass RadialTitle {
-   position 32 31
-   size 650 28
+   position 74 15
+   size 648 36
    hexactpos 1
    vexactpos 1
    hexactsize 1
@@ -44,50 +121,22 @@ FrameWidgetClass IsuRadialRoot {
    "exact text size" 22
    "text valign" center
    "text halign" left
-   color 0.922 0.937 0.894 1
-  }
-  TextWidgetClass RadialSubtitle {
-   position 32 62
-   size 680 18
-   hexactpos 1
-   vexactpos 1
-   hexactsize 1
-   vexactsize 1
-   ignorepointer 1
-   userID 13
-   text "Direct your group. Stay alive together."
-   font "gui/fonts/sdf_MetronBook24"
-   "exact text" 1
-   "exact text size" 13
-   "text valign" center
-   "text halign" left
-   color 0.612 0.682 0.627 1
-  }
-  ImageWidgetClass RadialHeaderRule {
-   position 32 89
-   size 756 1
-   hexactpos 1
-   vexactpos 1
-   hexactsize 1
-   vexactsize 1
-   ignorepointer 1
-   color 0.227 0.290 0.243 1
-   mode blend
+   color 0.925 0.965 0.961 1
   }
   ImageWidgetClass RadialCloseBg {
-   position 748 31
-   size 40 36
+   position 778 14
+   size 38 38
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.125 0.165 0.145 1
+   color 0.145 0.205 0.224 1
    mode blend
   }
   ButtonWidgetClass BtnRadialClose {
-   position 748 31
-   size 40 36
+   position 778 14
+   size 38 38
    hexactpos 1
    vexactpos 1
    hexactsize 1
@@ -95,86 +144,119 @@ FrameWidgetClass IsuRadialRoot {
    style Empty
    text "X"
    font "gui/fonts/sdf_MetronBook24"
-   color 0.922 0.937 0.894 1
+   color 0.925 0.965 0.961 1
    "text halign" center
    "text valign" center
   }
-  ImageWidgetClass RadialCenterEdge {
-   position 270 276
-   size 280 124
+  ImageWidgetClass RadialHeaderRule {
+   position 0 63
+   size 840 1
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.227 0.290 0.243 1
+   color 0.204 0.302 0.314 1
+   mode blend
+  }
+  ImageWidgetClass CenterBar {
+   position 419 158
+   size 2 192
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
+   ignorepointer 1
+   color 0.204 0.302 0.314 1
+   mode blend
+  }
+  ImageWidgetClass RadialCenterEdge {
+   position 280 196
+   size 280 116
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
+   ignorepointer 1
+   color 0.184 0.439 0.42 1
    mode blend
   }
   ImageWidgetClass RadialCenterBg {
-   position 271 277
-   size 278 122
+   position 281 197
+   size 278 114
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.067 0.094 0.082 1
+   color 0.047 0.133 0.145 1
+   mode blend
+  }
+  ImageWidgetClass CenterAccent {
+   position 394 196
+   size 52 2
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
+   ignorepointer 1
+   color 0.380 0.894 0.765 1
    mode blend
   }
   TextWidgetClass RadialTargetLabel {
-   position 286 289
-   size 248 18
+   position 288 209
+   size 264 16
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
    userID 12
-   text "COMMAND TARGET"
+   text "RECIPIENT"
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
    "exact text size" 12
    "text valign" center
    "text halign" center
-   color 0.714 0.835 0.604 1
+   color 0.380 0.894 0.765 1
   }
   TextWidgetClass RadialCenter {
-   position 282 314
-   size 256 28
+   position 288 229
+   size 264 36
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 20
+   userID 21
    text "Nearest survivor"
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 20
+   "exact text size" 21
    "text valign" center
    "text halign" center
-   color 0.922 0.937 0.894 1
+   color 0.925 0.965 0.961 1
   }
   TextWidgetClass RadialTargetDetail {
-   position 282 355
-   size 256 26
+   position 288 272
+   size 264 22
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 13
-   text "One command. One clear objective."
+   userID 14
+   text "Selected when you send"
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 13
+   "exact text size" 14
    "text valign" center
    "text halign" center
-   color 0.612 0.682 0.627 1
+   color 0.671 0.765 0.784 1
   }
   ButtonWidgetClass BtnAct0 {
-   position 300 108
-   size 220 68
+   position 300 82
+   size 240 76
    hexactpos 1
    vexactpos 1
    hexactsize 1
@@ -182,23 +264,51 @@ FrameWidgetClass IsuRadialRoot {
    style Empty
    text ""
    font "gui/fonts/sdf_MetronBook24"
-   color 0.922 0.937 0.894 1
+   color 0.925 0.965 0.961 1
    clipchildren 1
    {
     ImageWidgetClass ActBg0 {
      position 0 0
-     size 220 68
+     size 240 76
      hexactpos 1
      vexactpos 1
      hexactsize 1
      vexactsize 1
      ignorepointer 1
-     color 0.125 0.165 0.145 1
+     color 0.145 0.205 0.224 1
      mode blend
     }
+    ImageWidgetClass KeyBg0 {
+     position 12 21
+     size 32 34
+     hexactpos 1
+     vexactpos 1
+     hexactsize 1
+     vexactsize 1
+     ignorepointer 1
+     color 0.047 0.094 0.117 1
+     mode blend
+    }
+    TextWidgetClass KeyText0 {
+     position 12 21
+     size 32 34
+     hexactpos 1
+     vexactpos 1
+     hexactsize 1
+     vexactsize 1
+     ignorepointer 1
+     userID 17
+     text "1"
+     font "gui/fonts/sdf_MetronBook24"
+     "exact text" 1
+     "exact text size" 17
+     "text valign" center
+     "text halign" center
+     color 0.380 0.894 0.765 1
+    }
     TextWidgetClass ActLabel0 {
-     position 12 11
-     size 196 24
+     position 56 12
+     size 178 25
      hexactpos 1
      vexactpos 1
      hexactsize 1
@@ -210,31 +320,31 @@ FrameWidgetClass IsuRadialRoot {
      "exact text" 1
      "exact text size" 18
      "text valign" center
-     "text halign" center
-     color 0.922 0.937 0.894 1
+     "text halign" left
+     color 0.925 0.965 0.961 1
     }
     TextWidgetClass ActNote0 {
-     position 8 40
-     size 204 17
+     position 56 40
+     size 178 21
      hexactpos 1
      vexactpos 1
      hexactsize 1
      vexactsize 1
      ignorepointer 1
-     userID 12
-     text "Stay close to you"
+     userID 14
+     text "Stay close to me"
      font "gui/fonts/sdf_MetronBook24"
      "exact text" 1
-     "exact text size" 12
+     "exact text size" 14
      "text valign" center
-     "text halign" center
-     color 0.612 0.682 0.627 1
+     "text halign" left
+     color 0.671 0.765 0.784 1
     }
    }
   }
   ButtonWidgetClass BtnAct1 {
-   position 564 210
-   size 220 68
+   position 576 143
+   size 240 76
    hexactpos 1
    vexactpos 1
    hexactsize 1
@@ -242,23 +352,51 @@ FrameWidgetClass IsuRadialRoot {
    style Empty
    text ""
    font "gui/fonts/sdf_MetronBook24"
-   color 0.922 0.937 0.894 1
+   color 0.925 0.965 0.961 1
    clipchildren 1
    {
     ImageWidgetClass ActBg1 {
      position 0 0
-     size 220 68
+     size 240 76
      hexactpos 1
      vexactpos 1
      hexactsize 1
      vexactsize 1
      ignorepointer 1
-     color 0.125 0.165 0.145 1
+     color 0.145 0.205 0.224 1
      mode blend
     }
+    ImageWidgetClass KeyBg1 {
+     position 12 21
+     size 32 34
+     hexactpos 1
+     vexactpos 1
+     hexactsize 1
+     vexactsize 1
+     ignorepointer 1
+     color 0.047 0.094 0.117 1
+     mode blend
+    }
+    TextWidgetClass KeyText1 {
+     position 12 21
+     size 32 34
+     hexactpos 1
+     vexactpos 1
+     hexactsize 1
+     vexactsize 1
+     ignorepointer 1
+     userID 17
+     text "2"
+     font "gui/fonts/sdf_MetronBook24"
+     "exact text" 1
+     "exact text size" 17
+     "text valign" center
+     "text halign" center
+     color 0.380 0.894 0.765 1
+    }
     TextWidgetClass ActLabel1 {
-     position 12 11
-     size 196 24
+     position 56 12
+     size 178 25
      hexactpos 1
      vexactpos 1
      hexactsize 1
@@ -270,31 +408,31 @@ FrameWidgetClass IsuRadialRoot {
      "exact text" 1
      "exact text size" 18
      "text valign" center
-     "text halign" center
-     color 0.922 0.937 0.894 1
+     "text halign" left
+     color 0.925 0.965 0.961 1
     }
     TextWidgetClass ActNote1 {
-     position 8 40
-     size 204 17
+     position 56 40
+     size 178 21
      hexactpos 1
      vexactpos 1
      hexactsize 1
      vexactsize 1
      ignorepointer 1
-     userID 12
+     userID 14
      text "Stop and wait"
      font "gui/fonts/sdf_MetronBook24"
      "exact text" 1
-     "exact text size" 12
+     "exact text size" 14
      "text valign" center
-     "text halign" center
-     color 0.612 0.682 0.627 1
+     "text halign" left
+     color 0.671 0.765 0.784 1
     }
    }
   }
   ButtonWidgetClass BtnAct2 {
-   position 564 408
-   size 220 68
+   position 576 289
+   size 240 76
    hexactpos 1
    vexactpos 1
    hexactsize 1
@@ -302,23 +440,51 @@ FrameWidgetClass IsuRadialRoot {
    style Empty
    text ""
    font "gui/fonts/sdf_MetronBook24"
-   color 0.922 0.937 0.894 1
+   color 0.925 0.965 0.961 1
    clipchildren 1
    {
     ImageWidgetClass ActBg2 {
      position 0 0
-     size 220 68
+     size 240 76
      hexactpos 1
      vexactpos 1
      hexactsize 1
      vexactsize 1
      ignorepointer 1
-     color 0.125 0.165 0.145 1
+     color 0.145 0.205 0.224 1
      mode blend
     }
+    ImageWidgetClass KeyBg2 {
+     position 12 21
+     size 32 34
+     hexactpos 1
+     vexactpos 1
+     hexactsize 1
+     vexactsize 1
+     ignorepointer 1
+     color 0.047 0.094 0.117 1
+     mode blend
+    }
+    TextWidgetClass KeyText2 {
+     position 12 21
+     size 32 34
+     hexactpos 1
+     vexactpos 1
+     hexactsize 1
+     vexactsize 1
+     ignorepointer 1
+     userID 17
+     text "3"
+     font "gui/fonts/sdf_MetronBook24"
+     "exact text" 1
+     "exact text size" 17
+     "text valign" center
+     "text halign" center
+     color 0.380 0.894 0.765 1
+    }
     TextWidgetClass ActLabel2 {
-     position 12 11
-     size 196 24
+     position 56 12
+     size 178 25
      hexactpos 1
      vexactpos 1
      hexactsize 1
@@ -330,31 +496,31 @@ FrameWidgetClass IsuRadialRoot {
      "exact text" 1
      "exact text size" 18
      "text valign" center
-     "text halign" center
-     color 0.922 0.937 0.894 1
+     "text halign" left
+     color 0.925 0.965 0.961 1
     }
     TextWidgetClass ActNote2 {
-     position 8 40
-     size 204 17
+     position 56 40
+     size 178 21
      hexactpos 1
      vexactpos 1
      hexactsize 1
      vexactsize 1
      ignorepointer 1
-     userID 12
-     text "Move to your location"
+     userID 14
+     text "Move to my position"
      font "gui/fonts/sdf_MetronBook24"
      "exact text" 1
-     "exact text size" 12
+     "exact text size" 14
      "text valign" center
-     "text halign" center
-     color 0.612 0.682 0.627 1
+     "text halign" left
+     color 0.671 0.765 0.784 1
     }
    }
   }
   ButtonWidgetClass BtnAct3 {
-   position 300 504
-   size 220 68
+   position 300 350
+   size 240 76
    hexactpos 1
    vexactpos 1
    hexactsize 1
@@ -362,23 +528,51 @@ FrameWidgetClass IsuRadialRoot {
    style Empty
    text ""
    font "gui/fonts/sdf_MetronBook24"
-   color 0.922 0.937 0.894 1
+   color 0.925 0.965 0.961 1
    clipchildren 1
    {
     ImageWidgetClass ActBg3 {
      position 0 0
-     size 220 68
+     size 240 76
      hexactpos 1
      vexactpos 1
      hexactsize 1
      vexactsize 1
      ignorepointer 1
-     color 0.125 0.165 0.145 1
+     color 0.145 0.205 0.224 1
      mode blend
     }
+    ImageWidgetClass KeyBg3 {
+     position 12 21
+     size 32 34
+     hexactpos 1
+     vexactpos 1
+     hexactsize 1
+     vexactsize 1
+     ignorepointer 1
+     color 0.047 0.094 0.117 1
+     mode blend
+    }
+    TextWidgetClass KeyText3 {
+     position 12 21
+     size 32 34
+     hexactpos 1
+     vexactpos 1
+     hexactsize 1
+     vexactsize 1
+     ignorepointer 1
+     userID 17
+     text "4"
+     font "gui/fonts/sdf_MetronBook24"
+     "exact text" 1
+     "exact text size" 17
+     "text valign" center
+     "text halign" center
+     color 0.380 0.894 0.765 1
+    }
     TextWidgetClass ActLabel3 {
-     position 12 11
-     size 196 24
+     position 56 12
+     size 178 25
      hexactpos 1
      vexactpos 1
      hexactsize 1
@@ -390,31 +584,31 @@ FrameWidgetClass IsuRadialRoot {
      "exact text" 1
      "exact text size" 18
      "text valign" center
-     "text halign" center
-     color 0.922 0.937 0.894 1
+     "text halign" left
+     color 0.925 0.965 0.961 1
     }
     TextWidgetClass ActNote3 {
-     position 8 40
-     size 204 17
+     position 56 40
+     size 178 21
      hexactpos 1
      vexactpos 1
      hexactsize 1
      vexactsize 1
      ignorepointer 1
-     userID 12
-     text "Search nearby loot"
+     userID 14
+     text "Search the area"
      font "gui/fonts/sdf_MetronBook24"
      "exact text" 1
-     "exact text size" 12
+     "exact text size" 14
      "text valign" center
-     "text halign" center
-     color 0.612 0.682 0.627 1
+     "text halign" left
+     color 0.671 0.765 0.784 1
     }
    }
   }
   ButtonWidgetClass BtnAct4 {
-   position 36 408
-   size 220 68
+   position 24 289
+   size 240 76
    hexactpos 1
    vexactpos 1
    hexactsize 1
@@ -422,23 +616,51 @@ FrameWidgetClass IsuRadialRoot {
    style Empty
    text ""
    font "gui/fonts/sdf_MetronBook24"
-   color 0.922 0.937 0.894 1
+   color 0.925 0.965 0.961 1
    clipchildren 1
    {
     ImageWidgetClass ActBg4 {
      position 0 0
-     size 220 68
+     size 240 76
      hexactpos 1
      vexactpos 1
      hexactsize 1
      vexactsize 1
      ignorepointer 1
-     color 0.188 0.125 0.114 1
+     color 0.204 0.118 0.129 1
      mode blend
     }
+    ImageWidgetClass KeyBg4 {
+     position 12 21
+     size 32 34
+     hexactpos 1
+     vexactpos 1
+     hexactsize 1
+     vexactsize 1
+     ignorepointer 1
+     color 0.133 0.067 0.082 1
+     mode blend
+    }
+    TextWidgetClass KeyText4 {
+     position 12 21
+     size 32 34
+     hexactpos 1
+     vexactpos 1
+     hexactsize 1
+     vexactsize 1
+     ignorepointer 1
+     userID 17
+     text "5"
+     font "gui/fonts/sdf_MetronBook24"
+     "exact text" 1
+     "exact text size" 17
+     "text valign" center
+     "text halign" center
+     color 1 0.62 0.57 1
+    }
     TextWidgetClass ActLabel4 {
-     position 12 11
-     size 196 24
+     position 56 12
+     size 178 25
      hexactpos 1
      vexactpos 1
      hexactsize 1
@@ -450,31 +672,31 @@ FrameWidgetClass IsuRadialRoot {
      "exact text" 1
      "exact text size" 18
      "text valign" center
-     "text halign" center
-     color 0.925 0.694 0.620 1
+     "text halign" left
+     color 1 0.62 0.57 1
     }
     TextWidgetClass ActNote4 {
-     position 8 40
-     size 204 17
+     position 56 40
+     size 178 21
      hexactpos 1
      vexactpos 1
      hexactsize 1
      vexactsize 1
      ignorepointer 1
-     userID 12
-     text "Attack nearby threats"
+     userID 14
+     text "Face nearby threats"
      font "gui/fonts/sdf_MetronBook24"
      "exact text" 1
-     "exact text size" 12
+     "exact text size" 14
      "text valign" center
-     "text halign" center
-     color 0.612 0.682 0.627 1
+     "text halign" left
+     color 0.671 0.765 0.784 1
     }
    }
   }
   ButtonWidgetClass BtnAct5 {
-   position 36 210
-   size 220 68
+   position 24 143
+   size 240 76
    hexactpos 1
    vexactpos 1
    hexactsize 1
@@ -482,23 +704,51 @@ FrameWidgetClass IsuRadialRoot {
    style Empty
    text ""
    font "gui/fonts/sdf_MetronBook24"
-   color 0.922 0.937 0.894 1
+   color 0.925 0.965 0.961 1
    clipchildren 1
    {
     ImageWidgetClass ActBg5 {
      position 0 0
-     size 220 68
+     size 240 76
      hexactpos 1
      vexactpos 1
      hexactsize 1
      vexactsize 1
      ignorepointer 1
-     color 0.125 0.165 0.145 1
+     color 0.145 0.205 0.224 1
      mode blend
     }
+    ImageWidgetClass KeyBg5 {
+     position 12 21
+     size 32 34
+     hexactpos 1
+     vexactpos 1
+     hexactsize 1
+     vexactsize 1
+     ignorepointer 1
+     color 0.047 0.094 0.117 1
+     mode blend
+    }
+    TextWidgetClass KeyText5 {
+     position 12 21
+     size 32 34
+     hexactpos 1
+     vexactpos 1
+     hexactsize 1
+     vexactsize 1
+     ignorepointer 1
+     userID 17
+     text "6"
+     font "gui/fonts/sdf_MetronBook24"
+     "exact text" 1
+     "exact text size" 17
+     "text valign" center
+     "text halign" center
+     color 0.380 0.894 0.765 1
+    }
     TextWidgetClass ActLabel5 {
-     position 12 11
-     size 196 24
+     position 56 12
+     size 178 25
      hexactpos 1
      vexactpos 1
      hexactsize 1
@@ -510,57 +760,85 @@ FrameWidgetClass IsuRadialRoot {
      "exact text" 1
      "exact text size" 18
      "text valign" center
-     "text halign" center
-     color 0.922 0.937 0.894 1
+     "text halign" left
+     color 0.925 0.965 0.961 1
     }
     TextWidgetClass ActNote5 {
-     position 8 40
-     size 204 17
+     position 56 40
+     size 178 21
      hexactpos 1
      vexactpos 1
      hexactsize 1
      vexactsize 1
      ignorepointer 1
-     userID 12
-     text "The point you aimed at"
+     userID 14
+     text "Move to marked point"
      font "gui/fonts/sdf_MetronBook24"
      "exact text" 1
-     "exact text size" 12
+     "exact text size" 14
      "text valign" center
-     "text halign" center
-     color 0.612 0.682 0.627 1
+     "text halign" left
+     color 0.671 0.765 0.784 1
     }
    }
   }
   ImageWidgetClass Selector {
    position 0 0
-   size 3 68
+   size 3 76
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   color 0.714 0.835 0.604 1
+   color 0.380 0.894 0.765 1
    mode blend
    visible 0
    priority 100
   }
-  TextWidgetClass RadialHint {
-   position 32 590
-   size 756 18
+  ImageWidgetClass RadialFooterRule {
+   position 24 444
+   size 792 1
    hexactpos 1
    vexactpos 1
    hexactsize 1
    vexactsize 1
    ignorepointer 1
-   userID 13
-   text "Click a command   /   Esc to close"
+   color 0.204 0.302 0.314 1
+   mode blend
+  }
+  TextWidgetClass RadialHint {
+   position 24 454
+   size 570 32
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
+   ignorepointer 1
+   userID 14
+   text "Left-click or press 1-6 to send immediately."
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
-   "exact text size" 13
+   "exact text size" 14
    "text valign" center
-   "text halign" center
-   color 0.612 0.682 0.627 1
+   "text halign" left
+   color 0.671 0.765 0.784 1
+  }
+  TextWidgetClass RadialCancel {
+   position 598 454
+   size 218 32
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
+   ignorepointer 1
+   userID 14
+   text "ESC   Cancel"
+   font "gui/fonts/sdf_MetronBook24"
+   "exact text" 1
+   "exact text size" 14
+   "text valign" center
+   "text halign" right
+   color 0.925 0.965 0.961 1
   }
  }
 }

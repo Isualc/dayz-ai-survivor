@@ -24,20 +24,10 @@ Start: python daemon\\test_pickup_match.py
 """
 
 import os
+import subprocess
 import sys
-
-DAEMON_DIR = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, DAEMON_DIR)
-
-_ok = True
-
-
-def check(label, cond, detail=""):
-    global _ok
-    mark = "OK  " if cond else "FAIL"
-    if not cond:
-        _ok = False
-    print(f"[{mark}] {label} {detail}".rstrip())
+import tempfile
+import unittest
 
 
 # --------------------------------------------------------------------------
@@ -93,122 +83,143 @@ def _cls(item):
     return None
 
 
-print("== TEIL 1: Matching-Regel (Spec-Spiegelung des Mods) ==")
+def _run_checks(tempdir):
+    _ok = True
 
-# A) DER BUG: gesuchtes Item da, aber ein näheres Fremd-Item -> exakt gewinnt
-cands = [{"classname": "FieldShovel", "dist": 1},
-         {"classname": "WolfSteakMeat", "dist": 3}]
-check("A pickup(WolfSteakMeat) -> WolfSteakMeat statt FieldShovel",
-      _cls(pick_ground_item("WolfSteakMeat", cands)) == "WolfSteakMeat",
-      "(genau der gemeldete Bug)")
+    def check(label, cond, detail=""):
+        nonlocal _ok
+        mark = "OK  " if cond else "FAIL"
+        if not cond:
+            _ok = False
+        print(f"[{mark}] {label} {detail}".rstrip())
 
-# B) Teilstring-Fallback
-check("B pickup(WolfSteak) -> WolfSteakMeat (Teilstring)",
-      _cls(pick_ground_item("WolfSteak", cands)) == "WolfSteakMeat")
+    print("== TEIL 1: Matching-Regel (Spec-Spiegelung des Mods) ==")
 
-# C) exakter Treffer schlägt näheren Teilstring
-cands2 = [{"classname": "SharpWoodenStick", "dist": 1},
-          {"classname": "WoodenStick", "dist": 4}]
-check("C pickup(WoodenStick) -> WoodenStick (exakt vor naeherem Teilstring)",
-      _cls(pick_ground_item("WoodenStick", cands2)) == "WoodenStick")
+    # A) DER BUG: gesuchtes Item da, aber ein näheres Fremd-Item -> exakt gewinnt
+    cands = [{"classname": "FieldShovel", "dist": 1},
+             {"classname": "WolfSteakMeat", "dist": 3}]
+    check("A pickup(WolfSteakMeat) -> WolfSteakMeat statt FieldShovel",
+          _cls(pick_ground_item("WolfSteakMeat", cands)) == "WolfSteakMeat",
+          "(genau der gemeldete Bug)")
 
-# D) leerer Filter -> nächstes beliebiges (nur für bewusstes pickup())
-check("D pickup('') -> FieldShovel (naechstes, argloses pickup)",
-      _cls(pick_ground_item("", cands)) == "FieldShovel")
+    # B) Teilstring-Fallback
+    check("B pickup(WolfSteak) -> WolfSteakMeat (Teilstring)",
+          _cls(pick_ground_item("WolfSteak", cands)) == "WolfSteakMeat")
 
-# E) ANTI-BUG: gesucht, aber NICHT vorhanden -> None statt falsches Item
-check("E pickup(Nonexistent) -> None (greift NICHT das naechste)",
-      pick_ground_item("Nonexistent", [{"classname": "FieldShovel", "dist": 1}]) is None)
+    # C) exakter Treffer schlägt näheren Teilstring
+    cands2 = [{"classname": "SharpWoodenStick", "dist": 1},
+              {"classname": "WoodenStick", "dist": 4}]
+    check("C pickup(WoodenStick) -> WoodenStick (exakt vor naeherem Teilstring)",
+          _cls(pick_ground_item("WoodenStick", cands2)) == "WoodenStick")
 
-# F) der Matchbox->Plum-Bug: Matchbox nicht da -> None, nicht Plum
-check("F pickup(Matchbox) bei [Plum,Apple] -> None (nicht Plum)",
-      pick_ground_item("Matchbox",
-                       [{"classname": "Plum", "dist": 1},
-                        {"classname": "Apple", "dist": 2}]) is None)
+    # D) leerer Filter -> nächstes beliebiges (nur für bewusstes pickup())
+    check("D pickup('') -> FieldShovel (naechstes, argloses pickup)",
+          _cls(pick_ground_item("", cands)) == "FieldShovel")
 
-# G) beanspruchtes Item (anderer Bot) wird übersprungen
-gc = [{"classname": "Apple", "dist": 1, "claimed": True},
-      {"classname": "Apple", "dist": 5}]
-g = pick_ground_item("Apple", gc)
-check("G beanspruchtes Apple@1 uebersprungen -> Apple@5",
-      g is not None and g["dist"] == 5)
+    # E) ANTI-BUG: gesucht, aber NICHT vorhanden -> None statt falsches Item
+    check("E pickup(Nonexistent) -> None (greift NICHT das naechste)",
+          pick_ground_item("Nonexistent", [{"classname": "FieldShovel", "dist": 1}]) is None)
 
-# H) Item in fremdem Inventar (parent) wird übersprungen
-hc = [{"classname": "Apple", "dist": 1, "parent": True},
-      {"classname": "Apple", "dist": 5}]
-h = pick_ground_item("Apple", hc)
-check("H Apple in Inventar (parent) uebersprungen -> Apple@5",
-      h is not None and h["dist"] == 5)
+    # F) der Matchbox->Plum-Bug: Matchbox nicht da -> None, nicht Plum
+    check("F pickup(Matchbox) bei [Plum,Apple] -> None (nicht Plum)",
+          pick_ground_item("Matchbox",
+                           [{"classname": "Plum", "dist": 1},
+                            {"classname": "Apple", "dist": 2}]) is None)
 
-# I) mehrere Teilstring-Treffer -> nächster gewinnt
-ic = [{"classname": "LongWoodenStick", "dist": 8},
-      {"classname": "SharpWoodenStick", "dist": 2}]
-check("I pickup(Stick) -> SharpWoodenStick (naechster Teilstring)",
-      _cls(pick_ground_item("Stick", ic)) == "SharpWoodenStick")
+    # G) beanspruchtes Item (anderer Bot) wird übersprungen
+    gc = [{"classname": "Apple", "dist": 1, "claimed": True},
+          {"classname": "Apple", "dist": 5}]
+    g = pick_ground_item("Apple", gc)
+    check("G beanspruchtes Apple@1 uebersprungen -> Apple@5",
+          g is not None and g["dist"] == 5)
 
+    # H) Item in fremdem Inventar (parent) wird übersprungen
+    hc = [{"classname": "Apple", "dist": 1, "parent": True},
+          {"classname": "Apple", "dist": 5}]
+    h = pick_ground_item("Apple", hc)
+    check("H Apple in Inventar (parent) uebersprungen -> Apple@5",
+          h is not None and h["dist"] == 5)
 
-# --------------------------------------------------------------------------
-# TEIL 2 - REAL: echtes dayz_mcp.pickup() mit gemockter Bridge
-# --------------------------------------------------------------------------
-print()
-print("== TEIL 2: echtes dayz_mcp.pickup() (Bridge gemockt) ==")
+    # I) mehrere Teilstring-Treffer -> nächster gewinnt
+    ic = [{"classname": "LongWoodenStick", "dist": 8},
+          {"classname": "SharpWoodenStick", "dist": 2}]
+    check("I pickup(Stick) -> SharpWoodenStick (naechster Teilstring)",
+          _cls(pick_ground_item("Stick", ic)) == "SharpWoodenStick")
 
-# argparse von dayz_mcp neutralisieren (es liest sys.argv auf Modulebene)
-sys.argv = ["dayz_mcp.py", "--npc-id", "test",
-            "--outbox", os.path.join(DAEMON_DIR, "_test_outbox.jsonl")]
+    # --------------------------------------------------------------------------
+    # TEIL 2 - REAL: echtes dayz_mcp.pickup() mit gemockter Bridge
+    # --------------------------------------------------------------------------
+    print()
+    print("== TEIL 2: echtes dayz_mcp.pickup() (Bridge gemockt) ==")
 
-dayz_mcp = None
-try:
-    import dayz_mcp as _dm
-    dayz_mcp = _dm
-    check("dayz_mcp importierbar", True)
-except Exception as e:
-    check("dayz_mcp importierbar", False, f"Import-Fehler: {e}")
+    # argparse von dayz_mcp neutralisieren (es liest sys.argv auf Modulebene)
+    sys.argv = ["dayz_mcp.py", "--npc-id", "test", "--profile", tempdir,
+                "--outbox", os.path.join(tempdir, "_test_outbox.jsonl")]
 
-if dayz_mcp:
-    class FakeBridge:
-        def __init__(self):
-            self.last_text = None
-            self.calls = []
-
-        def run(self, action, text="", timeout=0, interruptible=False, **kw):
-            self.calls.append((action, text))
-            if action == "pickup":
-                self.last_text = text
-            return {"status": "done", "detail": text or "(leer)"}
-
-    fake = FakeBridge()
-    dayz_mcp.BRIDGE = fake
-
-    def needle_for(**kwargs):
-        fake.last_text = None
-        dayz_mcp.pickup(**kwargs)
-        return fake.last_text
-
-    check("classname='Apple' -> needle 'Apple'",
-          needle_for(classname="Apple") == "Apple")
-    check("item_name='Apple' -> needle 'Apple'",
-          needle_for(item_name="Apple") == "Apple")
-    check("item='WolfSteakMeat' (Alias-Fix) -> needle 'WolfSteakMeat'",
-          needle_for(item="WolfSteakMeat") == "WolfSteakMeat",
-          "(Fumble-Param, war frueher leer)")
-    check("name='Matchbox' (Alias-Fix) -> needle 'Matchbox'",
-          needle_for(name="Matchbox") == "Matchbox")
-    check("pickup() ohne Arg -> needle '' (bewusst naechstes)",
-          needle_for() == "")
-    check("Vorrang classname vor item-Alias",
-          needle_for(classname="A", item="B") == "A")
-
-    # Aufräumen: evtl. angelegte Test-Outbox entfernen
+    dayz_mcp = None
     try:
-        os.remove(os.path.join(DAEMON_DIR, "_test_outbox.jsonl"))
-    except OSError:
-        pass
+        import dayz_mcp as _dm
+        dayz_mcp = _dm
+        check("dayz_mcp importierbar", True)
+    except Exception as e:
+        check("dayz_mcp importierbar", False, f"Import-Fehler: {e}")
+
+    if dayz_mcp:
+        class FakeBridge:
+            def __init__(self):
+                self.last_text = None
+                self.calls = []
+
+            def run(self, action, text="", timeout=0, interruptible=False, **kw):
+                self.calls.append((action, text))
+                if action == "pickup":
+                    self.last_text = text
+                return {"status": "done", "detail": text or "(leer)"}
+
+        fake = FakeBridge()
+        dayz_mcp.BRIDGE = fake
+
+        def needle_for(**kwargs):
+            fake.last_text = None
+            dayz_mcp.pickup(**kwargs)
+            return fake.last_text
+
+        check("classname='Apple' -> needle 'Apple'",
+              needle_for(classname="Apple") == "Apple")
+        check("item_name='Apple' -> needle 'Apple'",
+              needle_for(item_name="Apple") == "Apple")
+        check("item='WolfSteakMeat' (Alias-Fix) -> needle 'WolfSteakMeat'",
+              needle_for(item="WolfSteakMeat") == "WolfSteakMeat",
+              "(Fumble-Param, war frueher leer)")
+        check("name='Matchbox' (Alias-Fix) -> needle 'Matchbox'",
+              needle_for(name="Matchbox") == "Matchbox")
+        check("pickup() ohne Arg -> needle '' (bewusst naechstes)",
+              needle_for() == "")
+        check("Vorrang classname vor item-Alias",
+              needle_for(classname="A", item="B") == "A")
+
+    print()
+    if _ok:
+        print("=== ALLE PICKUP-TESTS BESTANDEN ===")
+    else:
+        print("=== ES GAB FEHLSCHLAEGE (siehe FAIL-Zeilen) ===")
+    return _ok
 
 
-print()
-if _ok:
-    print("=== ALLE PICKUP-TESTS BESTANDEN ===")
-else:
-    print("=== ES GAB FEHLSCHLAEGE (siehe FAIL-Zeilen) ===")
-sys.exit(0 if _ok else 1)
+class PickupMatchTests(unittest.TestCase):
+    def test_pickup_match(self):
+        # dayz_mcp liest beim Import sys.argv und setzt globale Pfade.
+        # Der eigene Interpreter isoliert diese Änderungen und die Fake-Bridge.
+        result = subprocess.run(
+            [sys.executable, "-B", "-X", "utf8", os.path.abspath(__file__)],
+            capture_output=True, encoding="utf-8", errors="replace", timeout=60,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("=== ALLE PICKUP-TESTS BESTANDEN ===", result.stdout)
+
+
+if __name__ == "__main__":
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    with tempfile.TemporaryDirectory(prefix="isu-pickup_match-") as folder:
+        raise SystemExit(0 if _run_checks(folder) else 1)

@@ -12,6 +12,7 @@ param(
 )
 
 . (Join-Path $PSScriptRoot 'ui_language.ps1')
+. (Join-Path $PSScriptRoot 'isu_server_config.ps1')
 $isuLanguageArgs = @{ StatePath = (Join-Path $ServerDir 'profiles\IsuSurvivor\ui_language.txt') }
 if ($PSBoundParameters.ContainsKey('UiLanguage')) { $isuLanguageArgs.UiLanguage = $UiLanguage }
 $UiLanguage = Select-IsuUiLanguage @isuLanguageArgs
@@ -38,6 +39,9 @@ foreach ($modName in @("IsuSurvivor", "IsuVoice")) {
         New-Item -ItemType Directory -Force $dstDir | Out-Null
         try {
             Copy-Item $srcPbo $dstPbo -Force -ErrorAction Stop
+            # The signature belongs to exactly this PBO build: replace it together with the PBO.
+            Get-ChildItem $dstDir -Filter "*.bisign" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+            Copy-Item (Join-Path $repoDir "build\@$modName\addons\*.bisign") $dstDir -Force -ErrorAction SilentlyContinue
             Write-Host (Get-IsuLaunchText "Auto-deployed fresh $modName.pbo from build\." "Aktuelle $modName.pbo aus build\ installiert.")
         } catch {
             Write-Warning (Get-IsuLaunchText "$modName.pbo is locked (server or game client still running?) - using the old build." "$modName.pbo ist gesperrt (Server oder Spiel noch aktiv?) - verwende vorhandenen Build.")
@@ -47,6 +51,11 @@ foreach ($modName in @("IsuSurvivor", "IsuVoice")) {
 if (-not (Test-Path (Join-Path $ServerDir "serverDZ-isu.cfg"))) {
     Write-Error (Get-IsuLaunchText "serverDZ-isu.cfg missing - run tools\install_mods_to_server.ps1 first." "serverDZ-isu.cfg fehlt - zuerst tools\install_mods_to_server.ps1 ausführen.")
     exit 1
+}
+# Security: replace the old public default admin password (isu2026) by a random one.
+$pwMig = Update-IsuLegacyAdminPassword -CfgPath (Join-Path $ServerDir "serverDZ-isu.cfg")
+if ($pwMig.Changed) {
+    Write-Host ((Get-IsuLaunchText 'SECURITY: the old public admin password was replaced by a random one: {0}  (stored in serverDZ-isu.cfg, old config kept as {1}).' 'SICHERHEIT: Das alte öffentliche Admin-Passwort wurde durch ein zufälliges ersetzt: {0}  (steht in serverDZ-isu.cfg, die alte Config liegt als {1}).') -f $pwMig.Password, (Split-Path $pwMig.Backup -Leaf)) -ForegroundColor Yellow
 }
 if (-not (Test-Path (Join-Path $ServerDir "@IsuSurvivor\addons"))) {
     Write-Error (Get-IsuLaunchText "@IsuSurvivor not deployed - run tools\pack_mod.ps1 first." "@IsuSurvivor fehlt - zuerst tools\pack_mod.ps1 ausführen.")

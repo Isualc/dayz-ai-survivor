@@ -228,6 +228,17 @@ class InterfaceContractsW4(unittest.TestCase):
         self.protocol = code_only(_read(PROTOCOL_C))
         self.patches = code_only(_read(PATCHES_C))
 
+    def test_consumable_flag_uses_valid_enforce_identifier(self):
+        # "sealed" is an Enforce class modifier. Using it as a field prevents
+        # DayZ from compiling the entire Mission module.
+        self.assertNotRegex(self.protocol, r"\bbool\s+sealed\b")
+        self.assertNotRegex(self.bridge_code, r"\.\s*sealed\b")
+        for cls in ("IsuItemInfo", "IsuEntityInfo"):
+            body = re.search(rf"\bclass\s+{cls}\s*\{{([^}}]*)\}}", self.protocol)
+            self.assertIsNotNone(body, cls)
+            self.assertRegex(body[1], r"\bbool\s+is_sealed\s*;")
+        self.assertEqual(len(re.findall(r"\.is_sealed\s*=\s*IsSealedCan\(", self.bridge_code)), 2)
+
     def test_c5_agentpos_rpc(self):
         m = re.search(r"static const int RPC_AGENTPOS = (0x[0-9A-Fa-f]+);", self.bridge_code)
         self.assertIsNotNone(m)

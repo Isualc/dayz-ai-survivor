@@ -19,11 +19,27 @@ import urllib.parse
 import urllib.request
 
 
-PROVIDERS = frozenset(("codex", "gemini-cli", "antigravity", "mistral", "moonshot"))
+# Shared by the runner and its optional preflight ping. Keep explicit
+# versioned model IDs untouched, including the original Fable selector.
+ANTHROPIC_API_MODELS = {
+    "haiku": "claude-haiku-5-5",
+    "sonnet": "claude-sonnet-5-6",
+    "opus": "claude-opus-5-6",
+    "fable": "claude-fable-5",
+    "fable-5.1": "claude-fable-5-1",
+    "fable-5-1": "claude-fable-5-1",
+    "fable-5.2": "claude-fable-5-2",
+    "fable-5-2": "claude-fable-5-2",
+}
 API_DEFAULTS = {
     "mistral": ("MISTRAL_API_KEY", "MISTRAL_BASE_URL", "https://api.mistral.ai/v1"),
     "moonshot": ("MOONSHOT_API_KEY", "MOONSHOT_BASE_URL", "https://api.moonshot.ai/v1"),
+    "deepseek": ("DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
 }
+PROVIDERS = frozenset(("codex", "gemini-cli", "antigravity", *API_DEFAULTS))
+MODEL_API_KEYS = frozenset(("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY",
+                            "GEMINI_API_KEY", "GOOGLE_API_KEY", "XAI_API_KEY",
+                            *(cfg[0] for cfg in API_DEFAULTS.values())))
 DECISION_SCHEMA = {
     "type": "object", "additionalProperties": False,
     "properties": {
@@ -75,13 +91,14 @@ class Completion:
 
 
 def is_native_backend(selector: str) -> bool:
-    return selector.split("/", 1)[0] in PROVIDERS
+    return selector.split("/", 1)[0].lower() in PROVIDERS
 
 
 def parse_backend(selector: str) -> Backend:
     provider, separator, model = selector.partition("/")
+    provider = provider.lower()
     if provider not in PROVIDERS or not separator:
-        raise BackendError("Expected codex/<model>, gemini-cli/<model>, antigravity/<model>, mistral/<model> or moonshot/<model>.")
+        raise BackendError("Expected <provider>/<model> with provider in " + ", ".join(sorted(PROVIDERS)) + ".")
     if not model.strip() or model != model.strip() or any(c.isspace() for c in model):
         raise BackendError("A non-empty model ID is required; use /default for CLI account defaults.")
     if provider in API_DEFAULTS and model == "default":
@@ -156,8 +173,14 @@ def api_config(backend: Backend, env: dict | None = None) -> tuple[str, str]:
     if not key:
         raise BackendError(f"{key_name} is missing; no fallback provider will be used.")
     url = env.get(url_name, default_url).rstrip("/")
-    parsed = urllib.parse.urlsplit(url)
-    if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password or parsed.query or parsed.fragment:
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        valid = (parsed.scheme == "https" and parsed.hostname and parsed.port != 0
+                 and parsed.username is None and not parsed.query and not parsed.fragment
+                 and not any(c.isspace() for c in url))
+    except ValueError:  # malformed IPv6 address or port; never log the raw URL
+        valid = False
+    if not valid:
         raise BackendError(f"{url_name} must be an HTTPS API base URL without embedded credentials or query.")
     return key, url
 
@@ -171,10 +194,17 @@ def validate_backend(selector: str, env: dict | None = None) -> Backend:
     return backend
 
 
+def planner_env(env: dict, provider: str = "") -> dict:
+    """Keep only the selected direct API key. CLI and MCP need no model keys."""
+    keep = API_DEFAULTS[provider][0] if provider in API_DEFAULTS else None
+    return {k: v for k, v in env.items() if k.upper() not in MODEL_API_KEYS or k.upper() == keep}
+
+
 def spawn_provider(mcp_cfg: str, model: str, persona: str, agent_home: str,
                    turn_limit: int = 0, env: dict | None = None) -> subprocess.Popen:
-    child_env = dict(os.environ if env is None else env)
-    validate_backend(model, child_env)
+    env = os.environ if env is None else env
+    backend = validate_backend(model, env)
+    child_env = planner_env(env, backend.provider)
     home = Path(agent_home).resolve()
     home.mkdir(parents=True, exist_ok=True)
     persona_file = home / ".isu-provider-persona.txt"
@@ -219,7 +249,9 @@ def parse_decision(text: str, allowed: set[str]) -> tuple[str, str, dict]:
 
 def normalized_usage(raw: dict) -> dict:
     prompt = max(0, int(raw.get("prompt_tokens", raw.get("input_tokens", 0)) or 0))
-    cached = max(0, int((raw.get("prompt_tokens_details") or {}).get("cached_tokens", raw.get("cached_input_tokens", raw.get("cache_read_tokens", 0))) or 0))
+    cached = (raw.get("prompt_tokens_details") or {}).get(
+        "cached_tokens", raw.get("prompt_cache_hit_tokens", raw.get("cached_input_tokens", raw.get("cache_read_tokens", 0))))
+    cached = max(0, int(cached or 0))
     cached = min(cached, prompt)
     return {"input_tokens": prompt - cached,
             "cache_read_input_tokens": cached,
@@ -251,6 +283,14 @@ class ApiPlanner:
                 payload["reasoning_effort"] = "low"
             elif self.backend.model.startswith("kimi-k2.6"):
                 payload["thinking"] = {"type": "disabled"}
+        elif self.backend.provider == "deepseek":
+            # Flash and Pro default to high effort. Keep each single JSON
+            # action inside the NPC's latency and output-token budget.
+            payload["thinking"] = {"type": "disabled"}
+        elif self.backend.provider == "mistral" and self.backend.model in (
+                "mistral-large", "mistral-large-4", "mistral-large-4-0"):
+            # Large 4 defaults to high effort and has no non-thinking mode.
+            payload["reasoning_effort"] = "low"
         return payload
 
     def complete(self, messages: list[dict]) -> Completion:
@@ -267,6 +307,8 @@ class ApiPlanner:
             choice = result["choices"][0]
             if choice.get("finish_reason") == "length":
                 raise BackendError("Provider output reached its token cap; no partial action was executed.")
+            if self.backend.provider == "deepseek" and choice.get("finish_reason") != "stop":
+                raise BackendError("DeepSeek did not finish its decision; no partial action was executed.")
             assistant = choice["message"]
             content = assistant.get("content")
             if isinstance(content, list):  # Mistral may return text chunks.
@@ -282,7 +324,7 @@ class ApiPlanner:
             raise BackendError(f"{self.backend.provider} HTTP {exc.code}; check model/access/quota. No automatic retry or fallback.") from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise BackendError(f"{self.backend.provider} request failed or timed out; no automatic retry.") from exc
-        except (ValueError, KeyError, IndexError, TypeError) as exc:
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
             raise BackendError("Provider returned an unsupported response shape.") from exc
 
 
@@ -295,12 +337,10 @@ class CliPlanner:
         self.timeout = timeout
 
     def command(self, work: Path) -> tuple[list[str], dict]:
-        env = dict(self.env)
+        env = planner_env(self.env)
         env.update({"NO_COLOR": "1", "PYTHONIOENCODING": "utf-8"})
         # Login-based CLI backends must never silently consume API-key credit.
-        for key in ("OPENAI_API_KEY", "CODEX_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
-                    "GOOGLE_GENAI_USE_VERTEXAI", "MISTRAL_API_KEY", "MOONSHOT_API_KEY",
-                    "ANTHROPIC_API_KEY", "CLAUDECODE", "CLAUDE_CODE"):
+        for key in ("GOOGLE_GENAI_USE_VERTEXAI", "CLAUDECODE", "CLAUDE_CODE"):
             env.pop(key, None)
         if self.backend.provider == "codex":
             schema = work / "decision-schema.json"

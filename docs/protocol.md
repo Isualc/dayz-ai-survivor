@@ -1,4 +1,106 @@
-# IsuSurvivor File-Bridge — Protokoll v0.2 (Phase 2)
+# IsuSurvivor File-Bridge — Protokoll 0.13.0
+
+## Änderungen vom 13.12.2026
+
+### Vorräte und Stauraum ab 0.13.0
+
+`npc.cargo_total` und `npc.cargo_free` zählen die gesamten und freien
+Rasterfelder der direkt getragenen Kleidung einschließlich Rucksack.
+Freie Felder können verteilt sein. Ob ein Gegenstand hineinpasst, prüft DayZ.
+
+`nearby[]` meldet bei registrierten, wachen Verbündeten in höchstens 12 m
+`needs_food` und `needs_drink`. Nahrung fehlt bei Energie unter 2500 ohne
+verzehrfertiges Stück mit mindestens 50 Einheiten. Trinkbedarf besteht bei
+Wasser unter 2200 und weniger als 500 ml trinkbarem Vorrat. Battle Royale
+ist von der Übergabe ausgeschlossen.
+
+`inventory[].shareable` kennzeichnet sichere, lose Vorräte für eine mögliche
+Übergabe. `share_supply` erwartet in `target` den NPC-Namen, in `item`
+`food` oder `drink` und in `text` die exakte Gegenstandsklasse.
+Die Mod prüft Bedarf, Reichweite und Reserven erneut. Sie verschiebt einen
+ganzen Gegenstand direkt ins Inventar des Empfängers. Dem Geber bleiben
+mindestens 150 Nahrungseinheiten bei Essensabgabe bzw. 500 ml bei
+Getränkeabgabe sowie seine letzte geeignete nachfüllbare Flasche.
+Fehlt Platz, bleibt der Gegenstand beim Geber.
+
+Bei `fill_container` begrenzt ein positives `count` die **hinzugefügten**
+Milliliter. Ohne diese Grenze füllt die Mod den Behälter ganz. Verbrauchte
+Einwegartikel mit automatischer Löschung bei Menge null erscheinen nach
+dem Wiederherstellen nicht erneut. Leere Mehrwegflaschen bleiben erhalten.
+
+### Schutz laufender Aufträge
+
+Mit `expected_id` kann die Routine einen Befehl an die zuletzt gelesene
+`command.id` binden. Weicht die ID ab oder läuft der Hauptbefehl noch,
+bleibt er bestehen. Die Ablehnung steht unter der neuen ID in
+`side_command` mit `status=failed` und `detail="Auftrag geaendert"`.
+Auch ohne `expected_id` darf `share_supply` keinen laufenden Auftrag verdrängen.
+
+### Karte und Bewegung
+
+`world.map_id` enthält den Namen der laufenden Karte
+in Kleinbuchstaben, `world.size_m` ihre Kantenlänge in Metern. Für beide
+Zielkoordinaten gilt `0 <= x < size_m` und `0 <= z < size_m`. Bei bekannter
+Kartengröße lehnt die Bridge Laufziele außerhalb der Karte mit `failed` ab.
+Die automatische Vorratssuche hält 8 m Abstand zum Kartenrand.
+
+Norden entspricht +Z, Osten +X. Die MCP-Werkzeuge `move_to` und `travel_to`
+prüfen optional `direction` gegen die Luftlinie ab der aktuellen Position.
+`source="player"` erlaubt ein ausdrücklich vorgegebenes Spielerziel an
+einem historischen Lagerpunkt. Beide Parameter verarbeitet der Daemon.
+`regroup(player_name="Gruppe")` löst er vor dem Senden in einen aktuellen
+Kameradennamen auf.
+
+### Stoffwechsel
+
+Neue NPCs starten mit 2600 Wasser und 2900 Energie.
+Wo die entsprechenden DayZ-Modifikatoren fehlen, berechnet die Bridge den
+Verbrauch abhängig von Bewegung, Füllstand und Wärme sowie Gesundheitsschäden
+bei Mangel. DayZ übernimmt die Verdauung. Bei `npc.br_mode=true` entfallen
+diese Startwerte, der zusätzliche Stoffwechsel und der Austausch von Fundorten.
+
+### Fortsetzen nach einem Neustart
+
+Der Daemon speichert in `last_inventory.json`
+die Werte `vitals.water` und `vitals.energy`. Beim Wiederaufbau des Körpers
+setzt der Launcher nach dem Inventar mit `restore_vitals` das Wasser über `x`
+und die Energie über `z`. Null ist ein Messwert, `-1` lässt den jeweiligen Wert
+unverändert. Nach einem Tod behält der neue Körper die Startwerte.
+
+Bei Essen und Getränken übermittelt `give_item` den gespeicherten Zustand in
+`restored_item`. Dessen `classname` muss zur erzeugten Klasse passen. Ohne
+diesen Namen gelten wie bei alten Spielständen die Standardwerte. Der Daemon
+sichert die Restmenge bzw. den Füllstand in `quantity` sowie `health`,
+`food_stage`, `liquid_type`, `temperature`, `frozen`, `is_sealed`, `food_safe`,
+`liquid_safe` und die Erregermaske `inventory[].agents`. Würde ein unsicherer
+Vorrat dabei als sicher erscheinen, scheitert die Wiederherstellung dieses
+Exemplars. `inventory[].can_refill` kennzeichnet geeignete Behälter mit
+freiem Platz. `fill_container` prüft sie am Brunnen in höchstens 4 m erneut.
+
+### Zelte und Feuerstellen
+
+Bei `nearby[].kind=tent` meldet `tent_state`
+`packed`, `closed`, `open`, `shelter` oder `unknown`. Nur `open` und
+`shelter` eignen sich als Depot. Die Bridge zählt bis 3 m Entfernung die
+direkt eingelagerten Gegenstände ohne Anbauteile. Nur bei `cargo_checked=true`
+bedeutet `cargo=0` ein leeres Fach.
+
+`fire` und `fire_burning` bezeichnen
+reale, intakte Feuerstellen in der Welt. Platzierungsvorschauen und leere
+Platzhalter bleiben unsichtbar. `light_fire` prüft die Feuerstelle in 3 m,
+`cook` braucht ein brennendes Feuer in 4 m.
+
+## Frühere Erweiterungen
+
+**Erweiterung 0.11.1 vom 13.12.2026**
+
+Für lose Gegenstände mit `nearby[].kind=item` meldet die Bridge `health`,
+`quantity`, `frozen`, `food_stage`, `food_safe`, `liquid_safe` und `is_sealed`.
+Die Verzehrmerkmale gelten nur für `item_kind=food` bzw. `drink`.
+Auch `inventory[]` liefert `is_sealed`. Bei einer verschlossenen Konserve
+kann die Engine bis zum Öffnen die Menge null melden. Nach der Aufnahme
+prüft der NPC den neuen Inventarzustand. Ältere Snapshots ohne diese
+Felder werden weiterhin verarbeitet.
 
 **Erweiterung v0.9.0 (08.09.2026):** `inventory` enthaelt zusaetzlich
 `food_stage` (Vanilla 0..6), `food_safe`, `liquid_type`, `liquid_safe`, `frozen`
@@ -18,31 +120,33 @@ unsichere Getraenke und Selbstversorgung bei Bewusstlosigkeit werden abgelehnt.
 Die Python-Routinen pruefen bei neuen Aktionen die Bridge-Version. Bestehende
 Felder und Kommandos bleiben erhalten. [Upgrade-Details](survival_upgrade_2026-09-08.md).
 
-Zwei JSON-Dateien im Server-Profilordner verbinden Mod und Daemon:
+## Mailbox-Semantik
+
+Für jeden NPC verbinden zwei JSON-Dateien im Serverprofil die Mod mit dem Daemon.
 
 ```
 <DayZServer>\profiles\IsuSurvivor\
-    state.json      Mod -> Daemon   (jede Sekunde komplett neu geschrieben)
-    commands.json   Daemon -> Mod   (Mailbox: Daemon legt ab, Mod konsumiert + löscht)
+    state_<id>.json      Mod -> Daemon
+    commands_<id>.json   Daemon -> Mod
 ```
 
-## Mailbox-Semantik
-
-1. Der Daemon schreibt `commands.json` nur, wenn die Datei **nicht existiert** (vorher atomar über `.tmp` + `os.replace`).
+1. Der Daemon schreibt `commands_<id>.json` nur, wenn die Datei **nicht existiert** (atomar über `.tmp` und `os.replace`).
 2. Die Mod liest die Datei im nächsten Tick, löscht sie sofort und führt die Befehle der Reihe nach aus.
-3. Befehls-Ergebnisse erscheinen in `state.json` unter `command` (gematcht über `id`).
-4. Ein neuer Befehl verdrängt einen laufenden (der alte taucht in `errors` auf). Phase 1 kennt keine Befehls-Queue, der Daemon serialisiert selbst.
+3. Ergebnisse erscheinen in `state_<id>.json` unter `command`, zugeordnet über die Befehls-ID `id`.
+4. Ein neuer Hauptbefehl verdrängt einen laufenden. Währenddessen melden `say`, `intent`, `ping`, `bubble` und `say_voice` ihr Ergebnis separat unter `side_command`.
 
-`state.json` wird von der Mod ohne Rename direkt geschrieben. Der Daemon muss Parse-Fehler tolerieren und kurz später erneut lesen (passiert bei 1-Hz-Polling selten).
+Die Mod schreibt die Zustandsdatei direkt. Bei einem Lesefehler versucht der Daemon es kurz darauf erneut.
 
-## state.json
+## `state_<id>.json`
 
 ```json
 {
   "seq": 1234,
   "uptime": 567.0,
-  "bridge_version": "0.1.0",
+  "bridge_version": "0.13.0",
+  "world": { "map_id": "chernarusplus", "size_m": 15360.0 },
   "npc": {
+    "br_mode": false,
     "spawned": true,
     "alive": true,
     "classname": "eAI_SurvivorF_Linda",
@@ -53,12 +157,15 @@ Zwei JSON-Dateien im Server-Profilordner verbinden Mod und Daemon:
     "water": 3000.0,
     "energy": 4000.0,
     "stomach_volume": 120.0,
+    "cargo_total": 20,
+    "cargo_free": 16,
     "in_hands": "AKM",
     "fighting": false
   },
   "inventory": [
     { "classname": "Apple", "kind": "food", "quantity": 125.0,
-      "health": 100.0, "in_hands": false },
+      "health": 100.0, "in_hands": false, "agents": 0, "food_safe": true,
+      "shareable": true },
     { "classname": "QuiltedJacket_Blue", "kind": "clothing", "quantity": 0.0,
       "health": 95.0, "in_hands": false, "worn": true,
       "warmth": 0.85, "cargo_size": 20, "slot": "Body" }
@@ -71,6 +178,9 @@ Zwei JSON-Dateien im Server-Profilordner verbinden Mod und Daemon:
     "dist_to_target": 42.5
   },
   "nearby": [
+    { "kind": "tent", "classname": "MediumTent", "tent_state": "open",
+      "x": 4527.0, "y": 12.3, "z": 2470.0, "distance": 2.0,
+      "cargo_checked": true, "cargo": 0 },
     { "kind": "player", "classname": "SurvivorM_Boris", "name": "Clausi",
       "x": 4530.0, "y": 12.0, "z": 2468.0, "distance": 5.4 }
   ],
@@ -83,11 +193,11 @@ Zwei JSON-Dateien im Server-Profilordner verbinden Mod und Daemon:
 
 - `command.status`: `idle` → noch nie ein Befehl | `running` | `done` | `failed` (Grund in `detail`)
 - `inventory[].worn`: am Körper getragen (Kleidungs-/Schulter-Slot, nicht Hand, nicht Cargo). `warmth`/`cargo_size`/`slot` liefert die Mod nur für `kind=="clothing"` aus der Item-Config (heatIsolation, Cargo-Slots Breite×Höhe, erster inventorySlot) — Grundlage für `dress_best`. Boden-Kleidung (`nearby` mit `item_kind=="clothing"`) trägt dieselben drei Felder.
-- `nearby.kind`: `player`, `ai`, `infected`, `animal`, `vehicle`, `item`. Radius 100 m, Items nur bis 20 m und max. 25 Stück, gesamt max. 40 Einträge.
+- `nearby.kind` umfasst unter anderem `player`, `ai`, `infected`, `animal`, `vehicle` und `item`. Der Radius beträgt 100 m, für lose Gegenstände und Gärten 40 m. Es gibt höchstens 30 lose Gegenstände und insgesamt 40 Einträge.
 - `chat`: Ringpuffer der letzten 30 Nachrichten. `id` ist monoton, der Daemon dedupliziert darüber.
 - `errors`: Ringpuffer der letzten 10 Bridge-Fehler.
 
-## commands.json
+## `commands_<id>.json`
 
 ```json
 {
@@ -98,7 +208,7 @@ Zwei JSON-Dateien im Server-Profilordner verbinden Mod und Daemon:
 }
 ```
 
-Alle Felder immer mitschicken (der EnforceScript-JsonFileLoader mag keine Überraschungen). `y <= 0` heißt: Mod ermittelt die Bodenhöhe selbst. `text` ist der generische String-Parameter (Classname-Filter oder Spielername).
+Bei `y <= 0` ermittelt die Mod die Bodenhöhe selbst. `text` enthält je nach Aktion einen Klassennamenfilter oder Spielernamen. `restored_item` ist optional und nur für `give_item` vorgesehen.
 
 ### Aktionen v0.2
 
@@ -110,8 +220,8 @@ Alle Felder immer mitschicken (der EnforceScript-JsonFileLoader mag keine Überr
 | `stop` | — | Wegpunkte löschen, HALT, Tempo normal | `done` |
 | `despawn` | — | NPC entfernen | `done` / `failed` |
 | `pickup` | (`text` = Classname-Filter) | Nächstes Bodenitem (50 m): hinlaufen + `eAI_TakeItemToInventory` | `running` → `done` (detail = Classname) |
-| `eat` | — | Erstes Essbares im Inventar komplett konsumieren (Magen-Pipeline inkl. Agents) | `done` / `failed` |
-| `drink` | — | Wie `eat`, aber Flüssigkeitsbehälter | `done` / `failed` |
+| `eat` | optional `text` als Klassenfilter | Bis zu 150 Einheiten sichere Nahrung verzehren. Bei Konserven kann der erste Aufruf nur die Dose öffnen. | `done` / `failed` |
+| `drink` | optional `text` als Klassenfilter | Bis zu 150 Einheiten eines sicheren Getränks trinken | `done` / `failed` |
 | `equip_best` | — | Erste Feuerwaffe aus dem Inventar in die Hand | `done` / `failed` |
 | `engage` | — | Nächster Infizierter (100 m): Target registrieren + hinlaufen, eAI kämpft ab kurzer Distanz selbst | `running` → `done` wenn Ziel tot; `failed` nach 180 s |
 | `flee` | (`x`, `z` = wovon weg) | 150 m vom nächsten Infizierten (oder Koordinate) weg, Sprint | `running` → `done` / `failed` |
@@ -127,11 +237,13 @@ Seit v0.3 trägt `state.npc` zusätzlich `name` (Chat-Absendername, via `spawn.t
 
 ### Seit v0.8 (Welt & Medizin)
 
-`state.json` trägt zusätzlich einen `world`-Block (Top-Level, neben `npc`) sowie `wet` und `disease` in `npc`:
+In `state_<id>.json` steht `world` neben `npc`. Der NPC meldet zusätzlich `wet` und `disease`.
 
 ```json
-"world": { "time": "14:30", "sun": "day", "rain": 0.2, "fog": 0.05, "wind": 4.3, "temp_c": 18.5 },
-"npc": { "wet": 0.0, "disease": { "agents": { "cholera": 180 }, "sick": true } }
+{
+  "world": { "time": "14:30", "sun": "day", "rain": 0.2, "fog": 0.05, "wind": 4.3, "temp_c": 18.5 },
+  "npc": { "wet": 0.0, "disease": { "agents": { "cholera": 180 }, "sick": true } }
+}
 ```
 
 - `world.time`: In-Game-Uhrzeit "HH:MM" (`GetWorld().GetDate`).

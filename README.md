@@ -1,10 +1,18 @@
-# dayz-ai-survivor
+# ISU Survivor for DayZ
 
-An autonomous DayZ survivor driven by Claude Code. The architecture has three layers: **reflexes** run on the server in the DayZ-Expansion AI (EnforceScript), **tactics** run in a local Python daemon, and **strategy + speech** come from Claude over MCP. What began as pure locomotion is now a full **multi-agent system**: up to **ten** LLM-driven NPCs at once (Claude, GPT, Gemini, Grok or local Gemma per slot), each with its own memory, role, loadout, and voice, plus audible speech (Discord + 3D in-game), floating nameplates, three game modes (co-op / battle royale / free survival), missions, a spectator web server with league scoring, full survival chains (hunting, fishing, cooking, clothing logic, reloading), an in-game setup menu, and direct commands via hotkeys and a command wheel.
+Take up to ten AI survivors across Chernarus, Livonia, Sakhal or Nasdara. Give each a role, equipment, a voice and a model. Travel together in co-op, scatter the group in free survival or pit them against each other in battle royale.
 
-![ISU Survivor key art — a squad of Claude-driven survivors in the field, with the tagline "DayZ NPCs with a real AI brain"](docs/images/cover.jpg)
+**[Download the Setup ZIP](https://github.com/Isualc/dayz-ai-survivor/releases/latest/download/dayz-ai-survivor-Setup.zip)** · [Watch the menu clip](https://github.com/Isualc/dayz-ai-survivor/releases/download/v1.5.0/ISU-Survivor-v1.5.0.mp4) · [Deutsch](README.de.md)
 
-*Up to four AI-driven survivors per server — each with its own memory, model, and voice.*
+![Three survivors in the new squad setup menu on Nasdara](docs/images/arena_team.jpg)
+
+## What's new in v1.5.0
+
+- Survivors eat and drink between travel legs and share spare supplies with nearby allies. Partly used supplies, water and energy carry over after a restart.
+- Press **Insert** to see active survivors and API users. Use keys 1–6 or the mouse in the command wheel. The squad HUD fits ten survivors.
+- Model selection now includes Sonnet and Opus 5.6, DeepSeek API, GPT-6.1 Terra through the OpenAI router and Gemini Helium through Antigravity. Access depends on your account.
+
+Extract the Setup ZIP and run `INSTALL.bat`, then `start_game.bat`. Join the local server from the LAN tab, press **Insert** and start co-op with one survivor. Cloud models use your own plan quota or paid API key. Local Gemma shares GPU memory with DayZ.
 
 **▶ On the Steam Workshop:** [ISU Survivor — AI Companions](https://steamcommunity.com/sharedfiles/filedetails/?id=3751378445) (core) · [ISU Survivor — Voice & Menu](https://steamcommunity.com/sharedfiles/filedetails/?id=3751379952) — the in-game half of the project. You still need the companion daemon (this repo) and DayZ-Expansion-AI.
 
@@ -29,7 +37,7 @@ An autonomous DayZ survivor driven by Claude Code. The architecture has three la
 
 ## Quick install (recommended)
 
-> Heard the setup is fiddly? It used to be. **Now there is a one-click installer.**
+> Use the attached Setup ZIP. The automatic source archives omit the packed mods.
 
 Grab the **`dayz-ai-survivor-Setup.zip`** from the [latest release](https://github.com/Isualc/dayz-ai-survivor/releases), unzip it anywhere, and **double-click `INSTALL.bat`**. A guided wizard then does, in order, everything the individual scripts below do — with live progress and full path auto-detection:
 
@@ -191,7 +199,7 @@ The full phase-by-phase history (v0.4 through v1.0) is documented in **[README.d
 </tr>
 <tr>
 <td width="50%"><img src="docs/images/command_wheel.jpg" alt="The in-game radial command wheel with Follow, Attack, Hold, Loot and Regroup"><br><sub><b>Command wheel</b> — direct orders to the targeted NPC: Follow / Attack / Hold / Loot / Regroup.</sub></td>
-<td width="50%"><img src="docs/images/arena_menu.jpg" alt="The in-game arena setup menu showing per-NPC model, role, voice and language"><br><sub><b>Arena setup menu</b> (Insert key) — per-NPC provider, model, role, voice and language, all configured in-game.</sub></td>
+<td width="50%"><img src="docs/images/arena_models.jpg" alt="The in-game arena setup menu showing per-NPC model, role, voice and language"><br><sub><b>Arena setup menu</b> (Insert key) — per-NPC provider, model, role, voice and language, all configured in-game.</sub></td>
 </tr>
 <tr>
 <td width="50%"><img src="docs/images/coop.jpg" alt="Two NPCs trading ammo while another searches nearby"><br><sub><b>They cooperate</b> — an NPC hands off ammo it can't use (&ldquo;wrong caliber for me, but useful for someone&rdquo;) while the squad searches the area.</sub></td>

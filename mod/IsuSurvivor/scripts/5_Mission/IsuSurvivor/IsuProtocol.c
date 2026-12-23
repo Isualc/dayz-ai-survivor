@@ -19,6 +19,8 @@ class IsuDiseaseInfo
 // Welt-Zustand (Zeit/Wetter), einmal pro Tick aus Engine-Werten gefuellt.
 class IsuWorldState
 {
+	string map_id;  // Engine world name
+	float size_m;   // Terrain edge length in metres
 	string time;    // In-Game-Uhrzeit "HH:MM"
 	string sun;     // "dawn" | "day" | "dusk" | "night" (Heuristik nach Jahreszeit)
 	float rain;     // 0..1 (WeatherPhenomenon.GetActual)
@@ -29,6 +31,7 @@ class IsuWorldState
 
 class IsuNpcState
 {
+	bool br_mode;          // No shared foraging information in Battle Royale
 	bool spawned;
 	bool alive;
 	string classname;
@@ -39,8 +42,10 @@ class IsuNpcState
 	float health;          // GlobalHealth/Health, 0..100
 	float blood;           // GlobalHealth/Blood, 0..5000
 	float water;           // PlayerStat Water, ca. 0..5000
-	float energy;          // PlayerStat Energy, ca. 0..20000
+	float energy;          // PlayerStat Energy, 0..5000
 	float stomach_volume;  // Mageninhalt gesamt (PlayerStomach.GetStomachVolume)
+	int cargo_total;       // Rasterfelder der direkt getragenen Kleidung inkl. Rucksack
+	int cargo_free;        // Summe freier Felder, nicht zwingend zusammenhaengend
 	float heat_comfort;    // Waerme -1..+1 (unter ca. -0.5 friert er ernsthaft)
 	float wet;             // Naesse 0..1 (PlayerStat WET, Vanilla kennt nur 0/1)
 	string in_hands;       // Classname des Items in der Hand, leer = nichts
@@ -75,6 +80,10 @@ class IsuItemInfo
 	bool frozen;
 	float temperature; // Item temperature in Celsius
 	bool food_safe;   // Safe food according to current stage, agents and temperature
+	bool is_sealed;    // Closed can: quantity can be zero until opened
+	bool can_refill;   // Safe container with free space, usable at a well
+	bool shareable;    // Directly consumable loose cargo. Reserves checked on handoff.
+	int agents;        // Edible_Base agent bitmask, preserved for inventory restore
 	bool in_hands;
 	string parent;     // Classname des Tragers, wenn das Item an etwas steckt
 	                   // (z.B. Magazin IN der Waffe) - sonst leer
@@ -111,7 +120,11 @@ class IsuSideCommand
 class IsuEntityInfo
 {
 	string kind;        // player | ai | infected | corpse | animal | item |
-	                    // vehicle | water | fire | fire_burning
+	                    // vehicle | water | fire | fire_burning | tent
+	string tent_state;  // packed | closed | open | shelter | unknown
+	bool needs_drink;   // Nearby registered ally only, same check as share_supply
+	bool needs_food;
+	bool cargo_checked; // tent: direct cargo measured in reach, without attachments
 	string classname;
 	string name;        // Spielername bei kind=="player", sonst leer
 	float x;
@@ -120,7 +133,15 @@ class IsuEntityInfo
 	float distance;
 	int cargo;          // Anzahl Items IM Objekt (Rucksack, Kleidung, Leiche...)
 	string item_kind;   // nur bei kind=="item": firearm | ammo | attachment |
-	                    // clothing | food | other - hilft beim Priorisieren
+	                    // clothing | food | drink | medical | other
+	// Loses Loot: dieselben Verbrauchsmerkmale wie im Inventar.
+	float health;
+	float quantity;
+	int food_stage;
+	bool food_safe;
+	bool liquid_safe;
+	bool frozen;
+	bool is_sealed;
 	string near;        // bei kind=="item": Name eines KI-Survivors <2 m -
 	                    // wahrscheinlich dessen frische Ablage, nicht freies Loot
 	float warmth;       // nur item_kind=="clothing": heatIsolation (0..1)
@@ -167,9 +188,11 @@ class IsuState
 
 class IsuCommand
 {
+	ref IsuItemInfo restored_item; // Only for restoring saved consumables with give_item
+	string expected_id; // Automatic action only if this command still owns an idle slot
 	string id;          // eindeutig, vom Daemon vergeben
 	string action;      // ping | spawn | move_to | stop | despawn | pickup | eat |
-	                    // drink | equip_best | engage | flee | adopt_nearest |
+	                    // drink | share_supply | equip_best | engage | flee | adopt_nearest |
 	                    // teleport_player | spawn_item | spawn_infected |
 	                    // say | intent | follow | unfollow
 	                    // (say/intent/ping/bubble/say_voice waehrend eines laufenden Befehls ->
@@ -187,10 +210,10 @@ class IsuCommand
 	                    // jeder gegen jeden inkl. Spieler), sonst normal/coop.
 	                    // String statt int: JsonFileLoader deserialisiert Strings
 	                    // zuverlaessig (wie faction/text); int kam als 0 an.
-	string target;      // nur fuer "treat_other": Name des Patienten (Spieler oder Agent)
-	string item;        // nur fuer "treat_other": Classname des Medizin-Items
+	string target;      // treat_other: Patient. share_supply: registrierter NPC-Name
+	string item;        // treat_other: Medizin. share_supply: food/drink, text = exakte Klasse
 	float max_dist;     // nur fuer "find_water": Suchradius in m, <= 0 = Default 300
-	float count;        // nur fuer "spawn_infected": Anzahl 1..10 (hart gekappt).
+	float count;        // fill_container: max. neue ml (>0). spawn_infected: Anzahl 1..10.
 	                    // float statt int aus demselben Grund wie br (JsonFileLoader).
 }
 

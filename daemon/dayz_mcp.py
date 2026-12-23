@@ -12,6 +12,7 @@ import json
 import math
 import os
 import random
+import re
 import threading
 import time
 
@@ -20,6 +21,10 @@ from mcp.server.fastmcp import FastMCP
 import bridge as bridge_mod
 from bridge import Bridge, format_observation, inventory_signature, DEFAULT_PROFILE
 import tactics
+import foraging
+import camp
+import coordination
+import navigation
 import survival
 
 # Mitspieler-Registry (Schnittstelle 5): löst Funk-/Alias-Namen auf den
@@ -64,6 +69,12 @@ def _voice_catalog() -> dict:
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--profile", default=DEFAULT_PROFILE)
+parser.add_argument("--camp", nargs=2, type=float, default=None)
+parser.add_argument("--retired-camp", nargs=2, type=float, action="append", default=[])
+parser.add_argument("--round-mode", choices=("coop", "free", "br"), default="coop")
+parser.add_argument("--round-id", default="")
+parser.add_argument("--map-id", default="")
+parser.add_argument("--mission-rally", action="store_true")
 parser.add_argument("--npc-id", default="viktor")
 parser.add_argument("--agent-name", default="Viktor")
 parser.add_argument("--voice", default="", help="ElevenLabs-Stimme für Discord-TTS")
@@ -83,6 +94,12 @@ AGENT_VOICE = args.voice
 AGENT_LANG = (args.language or "de").strip().lower()
 import transliterate
 VOICE_OUTBOX = args.outbox or os.path.join(_agent_home(args.npc_id), "voice_outbox.jsonl")
+ROUND_MAP = navigation.RoundMap(args.profile, args.map_id, args.round_mode, args.round_id,
+                                args.camp, fixed=args.mission_rally)
+if args.round_id:
+    ROUND_MAP.history.update(navigation.remembered_camps(os.path.dirname(VOICE_OUTBOX)))
+    if args.round_mode == "coop":
+        ROUND_MAP.history.update(map(tuple, args.retired_camp))
 # Funk-Inbox (Geschwister der Outbox): lange Aktionen brechen ab, sobald hier
 # neuer Funk auftaucht, damit der Agent sofort auf den Spieler reagiert.
 VOICE_INBOX = os.path.join(os.path.dirname(VOICE_OUTBOX), "voice_inbox.jsonl")
@@ -463,6 +480,15 @@ def _travel_body(gx: float, gz: float, stop: threading.Event) -> None:
     block_n = None       # Einheitsvektor quer zur Ziellinie am Block (Seite +1)
     d_best = None        # beste je erreichte Zieldistanz am Hindernis
     stagnation = 0       # Wall-Follow-Runden ohne Annäherung (Taschen-Falle)
+    next_meal = 0.0
+    expected_order = None
+
+    def yield_order():
+        if not stop.is_set():
+            stop.set()
+            _write_travel_event("aborted", gx, gz,
+                                "Neuer Auftrag oder unbestätigte Reisepause. Spielerbefehle haben "
+                                "Vorrang. Vor dem Fortsetzen die Lage prüfen.")
 
     def _lateral(px_: float, pz_: float) -> float:
         """Netto-Seitenversatz zur Blockstelle, quer zur Ziellinie. Immun
@@ -479,12 +505,68 @@ def _travel_body(gx: float, gz: float, stop: threading.Event) -> None:
             return None
         return float(n.get("pos_x", 0.0)), float(n.get("pos_z", 0.0))
 
+    def _pause_between_legs(move_id):
+        """Only this worker owns the gap between travel legs. Keep gx/gz."""
+        nonlocal next_meal, expected_order
+        snap = BRIDGE.read_state() or {}
+        npc = snap.get("npc") or {}
+        cmd = snap.get("command") or {}
+        if stop.is_set() or npc.get("br_mode"):
+            return
+
+        # A player command can arrive just after wait_status saw the leg end.
+        if (not npc.get("alive") or npc.get("following") or cmd.get("action") == "stop"
+                or cmd.get("id") != move_id or cmd.get("status") != "done"):
+            yield_order()
+            return
+        if survival._modern_bridge(snap, (0, 13, 0)):
+            expected_order = move_id
+        if time.monotonic() < next_meal:
+            return
+        portion = survival.carried_meal(snap)
+        if not portion:
+            return
+        # Do not let a queued order clear and then overwrite it. Wait for
+        # consumption to finish before the next move_to takes the main slot.
+        mailbox = getattr(BRIDGE, "cmd_file", None)
+        current = BRIDGE.read_state() or {}
+        if ((current.get("command") or {}).get("id") != move_id
+                or (current.get("command") or {}).get("status") != "done"
+                or (current.get("npc") or {}).get("following")
+                or (mailbox and os.path.exists(mailbox))):
+            yield_order()
+            return
+        if current.get("seq") != snap.get("seq"):
+            portion = survival.carried_meal(current)
+        if not portion or stop.is_set():
+            return
+        guard = {"expected_id": move_id} if survival._modern_bridge(current, (0, 13, 0)) else {}
+        try:
+            meal_id = BRIDGE.send(portion["action"], timeout=0, **portion["params"], **guard)
+            result = BRIDGE.wait_status(meal_id, timeout=10, stop_event=stop)
+        except OSError:
+            yield_order()
+            return
+        if stop.is_set():
+            return
+        after = BRIDGE.read_state() or {}
+        if (result.get("status") not in ("done", "failed")
+                or (after.get("command") or {}).get("id") != meal_id
+                or (after.get("side_command") or {}).get("id") == meal_id
+                or (after.get("npc") or {}).get("following")
+                or (mailbox and os.path.exists(mailbox))):
+            yield_order()
+            return
+        if guard:
+            expected_order = meal_id
+        next_meal = time.monotonic() + survival.DIGEST_SECONDS
+
     def _segment(bearing: float, seg: float,
                  timeout: float = _TRAVEL_SEG_TIMEOUT) -> float:
         """Ein move_to-Segment fahren; liefert die zurückgelegte Distanz.
         Fortschritt misst der WEG, nicht die Zieldistanz (ein Umweg um einen
         See entfernt sich zeitweise vom Ziel und zählt trotzdem)."""
-        nonlocal segments
+        nonlocal segments, expected_order
         segments += 1
         p = _pos()
         if p is None:
@@ -502,8 +584,17 @@ def _travel_body(gx: float, gz: float, stop: threading.Event) -> None:
             # Mod nach _abort_travel noch ein verwaistes move_to aus.
             if stop.is_set():
                 break
+            guard = {"expected_id": expected_order} if expected_order else {}
+            expected_order = None
             res = BRIDGE.run("move_to", x=tx, z=tz, timeout=timeout,
-                             stop_event=stop)
+                             stop_event=stop, **guard)
+            if res.get("status") == "running" and res.get("id") and not stop.is_set():
+                # A long detour may still be making progress. Never dispatch
+                # a second movement over the first while it is still running.
+                res = BRIDGE.wait_status(res["id"], timeout=timeout, stop_event=stop)
+            if res.get("status") == "running" or (guard and res.get("detail") == "Auftrag geaendert"):
+                yield_order()
+                break
             if stop.is_set():
                 break
             rdetail = str(res.get("detail") or "")
@@ -528,6 +619,9 @@ def _travel_body(gx: float, gz: float, stop: threading.Event) -> None:
         q = _pos()
         if q is None:
             return -1.0
+        if (not stop.is_set() and res.get("status") == "done" and res.get("id")
+                and math.hypot(gx - q[0], gz - q[1]) > _TRAVEL_ARRIVE):
+            _pause_between_legs(res["id"])
         return math.hypot(q[0] - p[0], q[1] - p[1])
 
     while not stop.is_set():
@@ -559,6 +653,10 @@ def _travel_body(gx: float, gz: float, stop: threading.Event) -> None:
             return
         if stop.is_set():
             return
+        if moved < 30 and d <= 30 + _TRAVEL_ARRIVE:
+            end = _pos()
+            if end and math.hypot(gx - end[0], gz - end[1]) <= _TRAVEL_ARRIVE:
+                continue  # Short last leg, no obstacle to clear.
         if moved >= 30.0:
             straight_ok += 1
             unstick_used = False
@@ -585,7 +683,12 @@ def _travel_body(gx: float, gz: float, stop: threading.Event) -> None:
         #    Zielkurs wiederholen (häufigster Fall: Gelände-Verkeilung).
         if not unstick_used:
             unstick_used = True
-            BRIDGE.run("unstick", timeout=10)
+            guard = {"expected_id": expected_order} if expected_order else {}
+            freed = BRIDGE.run("unstick", timeout=10, **guard)
+            if guard and freed.get("detail") == "Auftrag geaendert":
+                yield_order()
+                return
+            expected_order = freed.get("id") if guard else None
             continue
 
         # 3) Wall-Following: bekannte Seite (committed) zuerst, Sackgassen-
@@ -739,12 +842,16 @@ def _brain_dead() -> bool:
 def _squad_now(state) -> str:
     """squad_lines (C2) für die eigene Position aus diesem State, sonst ""."""
     npc = (state or {}).get("npc") or {}
-    if not (npc.get("spawned") and npc.get("alive")):
+    if args.round_mode == "br" or npc.get("br_mode") or not (npc.get("spawned") and npc.get("alive")):
         return ""
     try:
-        return bridge_mod.squad_lines(getattr(BRIDGE, "npc_id", args.npc_id),
-                                      float(npc.get("pos_x", 0.0)),
-                                      float(npc.get("pos_z", 0.0)))
+        own = getattr(BRIDGE, "npc_id", args.npc_id)
+        line = bridge_mod.squad_lines(own, float(npc.get("pos_x", 0.0)), float(npc.get("pos_z", 0.0)), state=state)
+        point = coordination.meeting_point(own, state) if line else None
+        if point and point["distance"] > 45:
+            line += (f" | Gruppe bei {point['name']}, {point['distance']:.0f} m {point['direction']}. "
+                     "Zum Aufschließen regroup(player_name='Gruppe').")
+        return line
     except Exception:
         return ""
 
@@ -765,6 +872,8 @@ def _observe_text(full: bool = False, squad: bool = True) -> str:
     if _brain_dead():
         return bridge_mod.DEATH_TEXT   # nicht den NEUEN Körper zeigen (DR-1)
     state = BRIDGE.read_state()
+    if state and isinstance(BRIDGE, Bridge) and not BRIDGE.has_recent_state():
+        return "Der Serverzustand ist veraltet. Keine aktuelle Beobachtung. Bitte auf den nächsten Server-Tick warten."
     _refresh_known_classnames(state)
     sig = inventory_signature(state)
     # Inventar nur ausschreiben, wenn es sich seit dem letzten observe
@@ -774,9 +883,12 @@ def _observe_text(full: bool = False, squad: bool = True) -> str:
     text, LAST_CHAT_ID = format_observation(
         state, LAST_CHAT_ID, inv_unchanged=inv_unchanged, compact=not full,
         own_name=AGENT_NAME, known_names=_chat_names())
+    npc = (state or {}).get("npc") or {}
+    if npc.get("alive") and (point := ROUND_MAP.hint(state)):
+        text += "\n" + point
     # RESP-1: Kameraden außerhalb der 100-m-UMGEBUNG live (squad_state.json,
     # nur bei laufendem Orchestrator und frischer Datei).
-    if squad:
+    if squad and args.round_mode != "br" and not npc.get("br_mode"):
         sq = _squad_now(state)
         if sq:
             text += "\nKAMERADEN (live): " + sq
@@ -846,6 +958,7 @@ def observe(full: bool = False) -> str:
 @mcp.tool()
 def survival_tick(explore: bool = True) -> str:
     """Einen kurzen autonomen Überlebensschritt starten, ohne LLM-Folgekette.
+    Bei started, running oder wait_for_digestion=true den Zug beenden.
     Priorisiert Blutung, Gefahr, Durst, Hunger, Temperatur, Krankheit, Inventar,
     Loot und Jagd. Kehrt sofort zurück; nachfolgende Server-Snapshots prüfen
     Ergebnisse und lernen dauerhaft. Laufende Reise/Folgeaufträge bleiben aktiv.
@@ -881,12 +994,23 @@ def harvest_crops() -> str:
     return _outcome(BRIDGE.run("harvest_crops", timeout=20), "Pflanze geerntet; Ertrag am Boden aufnehmen:")
 
 
+def _camp_correction(text: str) -> str:
+    requested = camp.claims(text)
+    if not requested:
+        return ""
+    state = BRIDGE.recent_state()
+    point = ROUND_MAP.current(state) if re.search(r"\b(?:lager|treffpunkt|camp)\b", text, re.I) else None
+    return camp.check(state, requested, point)
+
+
 @mcp.tool()
 def intent(text: str) -> str:
     """Setze deine aktuelle Absicht in EINER kurzen deutschen Zeile (z.B.
     "Wasser knapp, ich gehe zum Brunnen"). Sie schwebt als Gedanke über
     deinem Kopf, ist KEIN hörbarer Funkspruch. Echte Umlaute, höchstens
     ~8 Wörter. Blockiert nicht - setze sie locker vor größeren Schritten."""
+    if correction := _camp_correction(text):
+        return correction
     native = " ".join(text.split())
     # Bildschirm-Fassung latinisieren (Font kann kein CJK/...), dann auf Länge
     # kappen. Die NATIVE Fassung legen wir separat ab (intent_native_<id>.txt),
@@ -912,8 +1036,10 @@ def intent(text: str) -> str:
 
 
 @mcp.tool()
-def move_to(x: float, z: float) -> str:
-    """Zu Map-Koordinaten laufen (x = West-Ost, z = Süd-Nord, wie auf iZurvive).
+def move_to(x: float, z: float, direction: str = "", source: str = "") -> str:
+    """Zum nahen Ziel. +Z=Norden, -Z=Süden, +X=Osten, -X=Westen.
+    Bei Richtungsvorgabe direction (N/NO/O/SO/S/SW/W/NW) zur Prüfung mitgeben.
+    source='player' nur für ausdrücklich vom Spieler genannte Zielkoordinaten.
     Der NPC läuft serverseitig WEITER, auch wenn "Laeuft noch" zurückkommt.
     Bei "Laeuft noch" NICHT sofort wiederholen - beende deinen Zug. Du läufst
     automatisch weiter und prüfst beim nächsten Aufwachen die neue Position.
@@ -943,6 +1069,12 @@ def move_to(x: float, z: float) -> str:
     # Standpunkt darf eine laufende Fernreise nicht still killen.
     snap = BRIDGE.read_state() or {}
     npc = snap.get("npc", {})
+    if not foraging.valid_destination(snap, x, z):
+        return "Ziel außerhalb der Karte. Gültige Koordinaten wählen oder explore_step nutzen."
+    if isinstance(BRIDGE, Bridge) and not BRIDGE.has_recent_state():
+        return "Position veraltet. Erst aktuelle Beobachtung abwarten."
+    if reason := ROUND_MAP.check(snap, (x, z), direction, source):
+        return reason
     if npc.get("alive") and npc.get("spawned"):
         dx = npc.get("pos_x", 0.0) - float(x)
         dz = npc.get("pos_z", 0.0) - float(z)
@@ -963,7 +1095,11 @@ def move_to(x: float, z: float) -> str:
         _MOVE_LAST_FAIL = time.time()   # nach dem Lauf messen, nicht davor
     elif status == "done":
         _MOVE_FAILS = 0   # Erfolg -> Zähler zurücksetzen ("running" zählt nicht)
-    return _outcome(result, "Angekommen.")
+    outcome = _outcome(result, "Angekommen.")
+    leg = navigation.vector(snap, (x, z))
+    if leg and status in ("done", "running"):
+        outcome += f" Ab Start {leg[0]:.0f} m Richtung {leg[1]} (Luftlinie)."
+    return outcome
 
 
 @mcp.tool()
@@ -1565,6 +1701,8 @@ def say(text: str = "", message: str = "", content: str = "") -> str:
     text = text or message or content
     if not text:
         return "Bitte text angeben, z.B. say(text=\"Hallo\")."
+    if correction := _camp_correction(text):
+        return correction
     if _is_repeat(text):
         return "Schon gerade gesagt - nicht doppelt wiederholt."
     # Immer in den In-Game-Chat (CmdSay sendet Chat + Comic-Blase). Vertonen
@@ -1600,6 +1738,8 @@ def voice_lines() -> str:
 def _speak_tts(txt: str, note: str) -> str:
     """Freitext live über ElevenLabs sprechen (wie say). Gemeinsamer Pfad
     für say und den say_voice-Fallback."""
+    if correction := _camp_correction(txt):
+        return correction
     if _is_repeat(txt):
         return note + " (schon gesagt, nicht wiederholt)"
     screen = transliterate.to_screen(txt, AGENT_LANG)
@@ -1638,6 +1778,8 @@ def say_voice(phrase_id: str = "", text: str = "", line: str = "") -> str:
     if AGENT_NAME.lower() != "viktor":
         return _speak_tts(info["text"], f"Gesagt (live): \"{info['text']}\"")
 
+    if correction := _camp_correction(info["text"]):
+        return correction
     if _is_repeat(info["text"]):
         return f"Schon gerade gesagt: \"{info['text']}\" - nicht wiederholt."
     # Immer in den Chat + Comic-Blase (via say). Audio: bei Discord die Ogg,
@@ -1757,6 +1899,14 @@ def follow(player_name: str = "") -> str:
     """Einem Spieler folgen (Gruppenbeitritt, du läufst automatisch hinterher).
     Ohne player_name: der nächste Spieler in 100 m. Endet automatisch, sobald
     du selbst irgendwohin gehst (move_to/flee/engage) oder unfollow nutzt."""
+    snap = BRIDGE.read_state() or {}
+    order = snap.get("command") or {}
+    if ((snap.get("npc") or {}).get("following") and order.get("action") == "follow"
+            and order.get("status") == "done"):
+        detail = str(order.get("detail", "")).casefold()
+        name = (player_name or "").strip().casefold()
+        if name and detail in ("folge " + name, "folge kamerad " + name):
+            return f"Ich folge {player_name} bereits."
     aborted = _abort_travel()   # Folgen bricht eine laufende Fernreise ab
     hint = _travel_abort_hint(aborted, ended=True)
     target = _resolve_player_name(player_name, allow_empty=True)
@@ -1941,10 +2091,13 @@ def _loot_key(classname: str) -> str:
 def loot_container(classname: str = "") -> str:
     """Nächsten Behälter MIT INHALT ausräumen (max. 50 m): Leichen,
     liegende Rucksäcke, Kleidung mit Sachen drin, Kisten. ZELTE werden NICHT
-    geplündert - das Lager-Zelt ist euer gemeinsamer Stauraum, da legst du mit
-    store_container hinein (sonst räumst du den anderen ihr Depot leer). In
+    geprüft. Ihren Inhalt erfährst du nur per observe in Reichweite eines
+    aufgebauten, offenen Zelts. Für das Einlagern nutze store_container. In
     observe erkennst du Loot am Marker [enthält N]. Beispiel:
     loot_container(classname="TaloonBag") oder ohne Filter den nächsten."""
+    if "tent" in classname.lower() or "zelt" in classname.lower():
+        return ("Zelte sind von loot_container ausgenommen. Inhalt nicht geprüft. "
+                + camp.report(BRIDGE.recent_state()))
     key = _loot_key(classname)
     now = time.time()
     for k, t in list(_LOOT_EMPTY.items()):   # abgelaufene Einträge räumen
@@ -1968,7 +2121,7 @@ def loot_container(classname: str = "") -> str:
 
 @mcp.tool()
 def store_container(classname: str = "") -> str:
-    """Lose Items aus deinem Inventar IN einen nahen Container legen (Zelt,
+    """Lose Items aus deinem Inventar IN einen nahen Container legen (aufgebautes offenes Zelt,
     Kiste, Fass, Rucksack am Boden; max. 50 m) - das Gegenstück zu
     loot_container. SO verstaust du Überschuss richtig, statt ihn mit drop auf
     den BODEN zu werfen. Getragene Kleidung und die Waffe in der Hand bleiben
@@ -1983,8 +2136,8 @@ def store_container(classname: str = "") -> str:
     result = BRIDGE.run("store_container", text=classname, timeout=60, interruptible=True)
     out = _outcome(result, "Verstaut:")
     if "kein Container" in out:
-        out += (" Fallback: kein Container in der Nähe - wenn dein Inventar voll"
-                " ist, mit drop Platz schaffen, sonst später am Lager verstauen.")
+        out += (" Kein zugänglicher Stauraum bestätigt. Mit observe erneut prüfen. "
+                "Nur bei Platzmangel gezielt entbehrliche Dinge ablegen.")
     return out
 
 
@@ -1992,7 +2145,7 @@ def store_container(classname: str = "") -> str:
 def craft(recipe: str) -> str:
     """Etwas herstellen. Beispiel: craft(recipe="fireplace") - Rezeptnamen
     zeigt recipes(). Prüft Material, verbraucht es und erzeugt das Ergebnis
-    (Lagerfeuer wird vor dir platziert, alles andere landet im Inventar)."""
+    (unangezündete Feuerstelle wird vor dir platziert, alles andere landet im Inventar)."""
     return tactics.craft(BRIDGE, recipe, log=lambda m: None)
 
 
@@ -2031,13 +2184,17 @@ def find_item(pattern: str = "", item_name: str = "", item_type: str = "",
 
 @mcp.tool()
 def explore_step() -> str:
-    """Ein Such-/Erkundungsschritt: läuft ~100 m in eine neue Richtung und
-    sammelt dort Lohnendes ein. Für gezielte Item-Suche mehrfach wiederholen
-    und zwischendurch mit find_item prüfen."""
+    """Bis 120 m zu einem Fund, Brunnen oder Gebäude mit möglichem Proviant.
+    Berücksichtigt Suchgebiete anderer NPCs, Kartenränder und blockierte Wege.
+    Sammelt vor Ort ein. Wartet bei Halt, Folgeauftrag oder laufender Reise.
+    Bei Hunger oder Durst zuerst survival_tick nutzen."""
     vb = _vehicle_block()   # C8: im Fahrzeug weder laufen noch looten
     if vb:
         return vb
-    _abort_travel()   # Bewegungs-Tool: laufende Fernreise abbrechen (Mailbox-Konflikt)
+    # The travel goal is set before its worker publishes the file lease.
+    with _travel_lock:
+        if _travel_goal is not None:
+            return "Fernreise bleibt aktiv. Suche erst nach Ankunft fortsetzen."
     return tactics.explore_step(BRIDGE, log=lambda m: None)
 
 
@@ -2152,7 +2309,8 @@ def unsling() -> str:
 
 @mcp.tool()
 def regroup(player_name: str = "") -> str:
-    """Zur AKTUELLEN Position des Spielers laufen, dem du folgst (gegen
+    """Mit player_name="Gruppe" zu den aktuell versammelten Kameraden.
+    Sonst zur AKTUELLEN Position des Spielers laufen, dem du folgst (gegen
     Verlaufen durch falsche Koordinaten). Ohne Namen: der gefolgte bzw.
     nächste Spieler. Auch Kameraden per Name (z.B. regroup(player_name="Igor")).
     Nutze das statt move_to mit geratenen Zahlen, wenn du die Gruppe verloren
@@ -2160,9 +2318,23 @@ def regroup(player_name: str = "") -> str:
     Kommt "Laeuft noch", läufst du serverseitig weiter; ein erneuter
     regroup-Aufruf setzt das Ziel auf die AKTUELLE Position (der Gesuchte
     bewegt sich ja weiter)."""
+    group_request = player_name.strip().casefold() in ("gruppe", "squad", "group")
+    if group_request:
+        state = BRIDGE.recent_state()
+        point = None if args.round_mode == "br" else coordination.meeting_point(
+            BRIDGE.npc_id, state, local=True)
+        if not point:
+            return "Kein aktuelles Gruppenziel bestätigt. Bisheriger Auftrag bleibt bestehen."
+        if point["distance"] <= 12:
+            return f"Schon bei {point['name']} in {point['distance']:.0f} m."
+        command = state.get("command") or {}
+        if (state["npc"].get("following") or command.get("action") == "stop"
+                or command.get("status") == "running"):
+            return "Aktueller Auftrag bleibt aktiv. Abschluss oder neuen Spielerauftrag abwarten."
+        player_name = point["name"]
     aborted = _abort_travel()   # zur Gruppe zurück heißt: laufende Fernreise abbrechen
     hint = _travel_abort_hint(aborted, ended=True)
-    target = _resolve_player_name(player_name, allow_empty=True)
+    target = player_name if group_request else _resolve_player_name(player_name, allow_empty=True)
     # TOOL-1/RESP-8/VI-11 (24.10.): vorher timeout=240 OHNE interruptible -
     # regroup war bis zu 4 Minuten taub für Funk und Gefahr (Viktor verlor
     # dabei 26 HP, Birgit überhörte 207 s lang Konrads Positionsfunk).
@@ -2218,9 +2390,11 @@ def unstick() -> str:
 
 
 @mcp.tool()
-def travel_to(x: float, z: float) -> str:
-    """Zu einem FERNEN Ziel aufbrechen (lange Strecke, z.B. ein anderer Ort auf
-    der Karte). Anders als move_to läuft die Reise im Hintergrund weiter und
+def travel_to(x: float, z: float, direction: str = "", source: str = "") -> str:
+    """Fernreise im Hintergrund. +Z=Norden, -Z=Süden, +X=Osten, -X=Westen.
+    Bei Richtungsvorgabe direction (N/NO/O/SO/S/SW/W/NW) zur Prüfung mitgeben.
+    source='player' nur für ausdrücklich vom Spieler genannte Zielkoordinaten.
+    Die Reise läuft im Hintergrund weiter und
     weicht Hindernissen (See, Zaun, Sumpf) AUTOMATISCH aus - keine eigenen
     move_to/unstick-Ketten nötig. Dieser Aufruf kehrt SOFORT zurück, damit
     dein Zug endet - du sparst Tokens und meldest dich erst wieder, wenn du
@@ -2229,8 +2403,13 @@ def travel_to(x: float, z: float) -> str:
     Reise ab."""
     global _travel_thread, _travel_stop, _travel_goal
     gx, gz = float(x), float(z)
-    _abort_travel()   # altes Ziel verwerfen
     snap = BRIDGE.read_state() or {}
+    if not foraging.valid_destination(snap, gx, gz):
+        return "Reiseziel außerhalb der Karte. Bisheriger Auftrag bleibt bestehen."
+    if isinstance(BRIDGE, Bridge) and not BRIDGE.has_recent_state():
+        return "Position veraltet. Erst aktuelle Beobachtung abwarten."
+    if reason := ROUND_MAP.check(snap, (gx, gz), direction, source):
+        return reason
     npc = snap.get("npc", {})
     px = pz = None
     d = 0.0
@@ -2241,6 +2420,11 @@ def travel_to(x: float, z: float) -> str:
         if d <= _TRAVEL_ARRIVE:
             return (f"Du bist schon so gut wie dort (Distanz {d:.0f} m) - "
                     f"keine Reise noetig.")
+    with _travel_lock:
+        if (_travel_goal and _travel_thread and _travel_thread.is_alive()
+                and math.dist(_travel_goal, (gx, gz)) <= _TRAVEL_ARRIVE):
+            return f"Reise nach x={gx:.0f} z={gz:.0f} läuft bereits. Ankunft abwarten."
+    _abort_travel()   # altes Ziel erst nach erfolgreicher Prüfung verwerfen
     stop = threading.Event()
     t = threading.Thread(target=_travel_worker, args=(gx, gz, stop), daemon=True)
     with _travel_lock:

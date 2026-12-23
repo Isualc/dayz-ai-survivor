@@ -12,6 +12,7 @@ $activeMapFile = Join-Path $repo "arena\active_map.txt"
 $campFile = Join-Path $serverDir "profiles\IsuSurvivor\camp.txt"
 
 . (Join-Path $PSScriptRoot 'ui_language.ps1')
+. (Join-Path $PSScriptRoot 'isu_server_config.ps1')
 $isuLanguageArgs = @{ StatePath = (Join-Path $serverDir 'profiles\IsuSurvivor\ui_language.txt') }
 if ($PSBoundParameters.ContainsKey('UiLanguage')) { $isuLanguageArgs.UiLanguage = $UiLanguage }
 $UiLanguage = Select-IsuUiLanguage @isuLanguageArgs
@@ -55,48 +56,41 @@ if ($LASTEXITCODE -ne 0) {
     Write-Host (Get-IsuLaunchText "      WARNING: Claude login missing/expired - plan-model NPCs stay silent. Fix: new terminal -> 'claude auth login'." "      WARNUNG: Claude-Login fehlt/abgelaufen - NPCs mit Plan-Modell bleiben stumm. Abhilfe: neues Terminal -> 'claude auth login'.") -ForegroundColor Yellow
 }
 
-# Map-Wechsel an der ECHTEN Server-Config festmachen (welche Karte laedt der
-# Server gerade), NICHT an active_map.txt - das kann mit der cfg auseinander-
-# laufen und genau das fuehrte dazu, dass eine andere als die gewaehlte Karte
-# startete.
-$curTemplate = ""
-if (Test-Path $cfgFile) {
-    $cm = [regex]::Match((Get-Content $cfgFile -Raw), 'template\s*=\s*"([^"]*)"')
-    if ($cm.Success) { $curTemplate = $cm.Groups[1].Value }
-}
-$mapChange = ($curTemplate -ne $sel.template)
-
-# Laeuft ein Server mit unserer Config?
-$running = $false
-$procs = Get-CimInstance Win32_Process -Filter "Name='DayZServer_x64.exe'"
-foreach ($p in $procs) {
-    if ($p.CommandLine -match "serverDZ-isu.cfg") { $running = $true }
-}
-
-# 1) Bei Map-Wechsel den laufenden Server ZUERST sauber stoppen (Persistenz
-#    speichern), DANN die Config schreiben. Reihenfolge ist kritisch: solange
-#    der Server läuft, haelt er serverDZ-isu.cfg und der Template-Schreib-
-#    vorgang verpufft - der Server lud dann weiter die alte Karte.
-if ($running -and $mapChange) {
-    Write-Host (Get-IsuLaunchText '[1/4] Map change -> stopping server gracefully (saving persistence)...' '[1/4] Kartenwechsel -> stoppe laufenden Server sauber (Persistenz speichern)...')
-    powershell -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "stop_server.ps1") | Out-Null
-    $running = $false
-}
-
-# Template jetzt schreiben (Config nicht mehr gesperrt) und GEGENPRUEFEN.
-if (-not (Test-Path $cfgFile)) {
+# Die tatsächliche Server-Config entscheidet über den Kartenwechsel.
+# Bei derselben Karte hält der laufende Server die Datei zum Schreiben gesperrt.
+if (-not (Test-Path -LiteralPath $cfgFile -PathType Leaf)) {
     Write-Host (Get-IsuLaunchText 'ERROR: serverDZ-isu.cfg missing - run tools\install_mods_to_server.ps1 first.' 'FEHLER: serverDZ-isu.cfg fehlt - tools\install_mods_to_server.ps1 zuerst laufen lassen.') -ForegroundColor Red
     exit 1
 }
-$cfg = Get-Content $cfgFile -Raw
-$cfg = [regex]::Replace($cfg, 'template\s*=\s*"[^"]*"', 'template = "' + $sel.template + '"')
-[System.IO.File]::WriteAllText($cfgFile, $cfg, (New-Object System.Text.UTF8Encoding($false)))
-$check = [regex]::Match((Get-Content $cfgFile -Raw), 'template\s*=\s*"([^"]*)"')
-if (-not $check.Success -or $check.Groups[1].Value -ne $sel.template) {
-    Write-Host ((Get-IsuLaunchText "ERROR: Config template is '{0}', expected '{1}'. Is a server locking the file? Aborting." "FEHLER: Config-Template steht auf '{0}', sollte '{1}'. Hält noch ein Server die Datei? Abbruch.") -f $check.Groups[1].Value, $sel.template) -ForegroundColor Red
+try {
+    $mapChange = (Get-IsuMissionTemplate -CfgPath $cfgFile) -ne $sel.template
+    $running = [bool](Get-IsuServerProcess -ServerDir $serverDir)
+    if ($mapChange) {
+        if ($running) {
+            Write-Host (Get-IsuLaunchText '[1/4] Saving and stopping the server for the map change...' '[1/4] Kartenwechsel – Server speichert und fährt herunter ...')
+            powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'stop_server.ps1') -ServerDir $serverDir | Out-Null
+            if ($LASTEXITCODE -ne 0 -or (Get-IsuServerProcess -ServerDir $serverDir)) {
+                throw (Get-IsuLaunchText 'Server shutdown incomplete. Map unchanged.' 'Server noch nicht beendet. Karte bleibt unverändert.')
+            }
+            $running = $false
+        }
+        Set-IsuMissionTemplate -CfgPath $cfgFile -Template $sel.template
+    }
+} catch {
+    Write-Host ((Get-IsuLaunchText 'Launch cancelled. Check serverDZ-isu.cfg and the server process. {0}' 'Start abgebrochen. Bitte serverDZ-isu.cfg und Serverprozess prüfen. {0}') -f $_.Exception.Message) -ForegroundColor Red
     exit 1
 }
-Write-Host ((Get-IsuLaunchText '      Config template set: {0}' '      Config-Template gesetzt: {0}') -f $sel.template) -ForegroundColor Green
+Write-Host ((Get-IsuLaunchText '      Mission template confirmed: {0}' '      Mission bestätigt: {0}') -f $sel.template) -ForegroundColor Green
+
+# Eine alte Passwortvorgabe nur vor einem tatsächlichen Serverstart ersetzen.
+if (-not $running) {
+    $pwMig = Update-IsuLegacyAdminPassword -CfgPath $cfgFile
+    if ($pwMig.Changed) {
+        Write-Host ((Get-IsuLaunchText 'A new admin password was saved in serverDZ-isu.cfg. Backup: {0}' 'Neues Admin-Passwort in serverDZ-isu.cfg gespeichert. Sicherung: {0}') -f (Split-Path $pwMig.Backup -Leaf)) -ForegroundColor Yellow
+    } elseif ($pwMig.Error) {
+        Write-Host ((Get-IsuLaunchText 'Note: could not check the admin password ({0}).' 'Hinweis: Admin-Passwort konnte nicht geprüft werden ({0}).') -f $pwMig.Error) -ForegroundColor Yellow
+    }
+}
 
 # Map-Wahl fuer den Supervisor (Winter-Loadouts + Spawn-Koordinaten)
 New-Item -ItemType Directory -Force (Split-Path $activeMapFile) | Out-Null
@@ -109,12 +103,54 @@ if ($mapChange -or ($sel.key -ne $lastMap) -or -not (Test-Path $campFile)) {
     Set-Content -Path $campFile -Value @($xz[0], $xz[1]) -Encoding ASCII
 }
 
+# Admin-Whitelist für das Arena-Menü (Taste Einfg): fehlt admins.txt und lässt sich die
+# Steam-ID des Hosts sauber ermitteln, wird sie eingetragen. Ohne die Datei bleibt das Menü
+# für alle offen (Solo-Setup), mit der Datei darf nur noch ein Eingetragener es bedienen.
+function Get-IsuHostSteamId {
+    # 1) Steam läuft und ist eingeloggt: ActiveUser ist die 32-Bit-Konto-ID, SteamID64 = Basis + ID
+    try {
+        $active = [uint32](Get-ItemProperty 'HKCU:\Software\Valve\Steam\ActiveProcess' -ErrorAction Stop).ActiveUser
+        if ($active -ne 0) { return [string]([int64]76561197960265728 + [int64]$active) }
+    } catch { }
+    # 2) Steam läuft nicht: nur wenn in loginusers.vdf genau EIN Konto steht
+    try {
+        $steamPath = (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction Stop).SteamPath
+        $vdf = Join-Path $steamPath 'config\loginusers.vdf'
+        if (Test-Path $vdf) {
+            $found = @([regex]::Matches((Get-Content $vdf -Raw), '"(7656119\d{10})"\s*\{') | ForEach-Object { $_.Groups[1].Value })
+            if ($found.Count -eq 1) { return $found[0] }
+        }
+    } catch { }
+    return $null
+}
+$adminsFile = Join-Path $serverDir "profiles\IsuSurvivor\admins.txt"
+if (-not (Test-Path $adminsFile)) {
+    $hostSteamId = Get-IsuHostSteamId
+    if ($hostSteamId) {
+        New-Item -ItemType Directory -Force (Split-Path $adminsFile) | Out-Null
+        $adminLines = @(
+            '# ISU Survivor: Admin-Liste. Eine Steam64-ID pro Zeile, alles ab # ist Kommentar.',
+            '# Nur diese Spieler dürfen im Arena-Menü (Einfg) KI-Gehirne starten und stoppen und das Lager verlegen.',
+            '# Die Datei wird alle paar Sekunden neu gelesen, ein Serverneustart ist nicht nötig.',
+            '# Fehlt die Datei ganz, ist das Menü für alle offen (Solo-Setup).',
+            '# Das Befehlsrad ist standardmäßig für alle offen. Nur für Admins: Zeile  npc_commands = admins',
+            '',
+            "$hostSteamId   # Host"
+        )
+        [System.IO.File]::WriteAllLines($adminsFile, $adminLines, (New-Object System.Text.UTF8Encoding($false)))
+        Write-Host ((Get-IsuLaunchText 'Admin list: admins.txt created with your Steam ID ({0}). Only listed players may use the arena menu, add more IDs line by line.' 'Admin-Liste: admins.txt mit deiner Steam-ID ({0}) angelegt. Nur eingetragene Spieler dürfen das Arena-Menü bedienen, weitere IDs zeilenweise ergänzen.') -f $hostSteamId) -ForegroundColor Green
+    } else {
+        Write-Host (Get-IsuLaunchText 'Note: Steam ID not detected (Steam not running or several accounts) - no admins.txt written, the arena menu stays open for everyone (solo setup).' 'Hinweis: Steam-ID nicht ermittelt (Steam läuft nicht oder mehrere Konten) - keine admins.txt angelegt, das Arena-Menü bleibt für alle offen (Solo-Setup).') -ForegroundColor Yellow
+    }
+}
+
 # Server starten, falls nicht (mehr) laufend
 if ($running) {
     Write-Host (Get-IsuLaunchText '[1/4] Server already running (same map).' '[1/4] Server läuft schon (gleiche Karte).')
 } else {
     Write-Host (Get-IsuLaunchText '[1/4] Starting server...' '[1/4] Starte Server...')
-    powershell -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "start_server.ps1") -UiLanguage $UiLanguage | Out-Null
+    powershell -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "start_server.ps1") -ServerDir $serverDir -UiLanguage $UiLanguage | Out-Null
+    if ($LASTEXITCODE -ne 0) { exit 1 }
 }
 
 # 2) Auf die Bridge warten

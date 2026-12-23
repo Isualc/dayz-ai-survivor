@@ -34,8 +34,13 @@ import bridge as bridge_mod
 from agent_paths import agent_home_dir
 import tactics
 import transliterate
-from llm_backends import BackendError, is_native_backend, spawn_provider, validate_backend
-from survival import survival_tick, travel_active
+from llm_backends import (ANTHROPIC_API_MODELS, BackendError, is_native_backend,
+                          planner_env, spawn_provider, validate_backend)
+from survival import Provisions, is_threat, survival_tick, travel_active
+import foraging
+import coordination
+import camp
+import navigation
 import preflight
 try:
     # Mitspieler-Aliase (arena/players.json) für die Chat-Adressaten-Erkennung.
@@ -75,16 +80,9 @@ CCR_URL = "http://127.0.0.1:3456"
 LLAMA_URL = "http://127.0.0.1:8080"
 ANTHROPIC_API_URL = "https://api.anthropic.com"
 
-# Kurzname -> echte Anthropic-API-Modell-ID (für den api/-Pfad). Wer schon
-# eine volle ID schreibt (api/claude-...), wird unverändert durchgereicht.
-ANTHROPIC_API_ALIASES = {
-    "haiku": "claude-haiku-4-5-20251001",
-    "sonnet": "claude-sonnet-5",
-    "opus": "claude-opus-5",
-    "fable": "claude-fable-5",
-    "fable-5.1": "claude-fable-5-1",
-    "fable-5-1": "claude-fable-5-1",
-}
+# Der CLI-Alias opus folgt der aktuellen Version. Auch bei deaktivierter
+# Anzeige darf der Runner diesen Modellen kein Thinking-Verbot schicken.
+ADAPTIVE_ONLY = frozenset(("opus", "sonnet", "claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-5", "claude-fable-5-1", "claude-fable-5-2"))
 
 
 def resolve_backend(model: str) -> tuple[str, dict, str]:
@@ -107,13 +105,13 @@ def resolve_backend(model: str) -> tuple[str, dict, str]:
         provider, _, name = model.partition("/")
         return name, {}, f"native/{provider.lower()}"
     if "/" not in model:
-        if model in ("fable-5.1", "fable-5-1"):
-            model = "claude-fable-5-1"
+        if model.startswith("fable-"):
+            model = ANTHROPIC_API_MODELS.get(model, model)
         return model, {}, "anthropic"
     provider, _, name = model.partition("/")
     provider = provider.lower()
     if provider in ("api", "anthropic"):
-        full = ANTHROPIC_API_ALIASES.get(name.lower(), name)
+        full = ANTHROPIC_API_MODELS.get(name.lower(), name)
         # Base-URL auf die echte API zwingen (falls eine Störvariable sie
         # umgebogen hat). Der API-Key kommt aus der Umgebung und wird in
         # spawn_claude bewusst NICHT entfernt -> erzwingt API statt Max-Plan.
@@ -275,7 +273,7 @@ def lang_rules(lang_code: str) -> str:
 MCP_SERVER = os.path.join(DAEMON_DIR, "dayz_mcp.py")
 ACTIVE_MAP_FILE = os.path.join(REPO_DIR, "arena", "active_map.txt")
 
-SPAWN_POS = (4233.7, 8512.2)  # Basislager (Zelt + Feuerstelle), nahe Stadt + Militärbasen
+SPAWN_POS = (4233.7, 8512.2)  # Chernarus-Startpunkt
 # adopt_nearest greift den ERSTEN herrenlosen eAI auf dem Server, egal wie weit weg.
 # Nach Server-Neustart liegen zufällige Expansion-eAI über die ganze Karte verstreut
 # -> ohne Distanzgrenze würde jeder Agent kilometerweit vom Lager "spawnen".
@@ -312,6 +310,27 @@ LAST_RESTORE_GROUND: list[str] = []
 # Grok-Denkspur kommt trotzdem an, weil der grokfix-Transformer sie liefert.
 # Überschreibbar per --thinking bzw. $env:ISU_THINKING_TOKENS.
 AGENT_THINKING = 0  # Kostenbewusster Einzelstart; explizite Arena-Auswahl bleibt vorrangig.
+
+
+def _chat_event_sender(event: str) -> str:
+    """Absender aus einem Chat-Ereignis ("CHAT von <Name>: ..." oder
+    "CHAT von <Name> an <Ziel> (...): ..."). Die Mod braucht ihn für die
+    tp-Prüfung gegen admins.txt; leer, wenn er sich nicht lesen lässt."""
+    m = re.match(r"CHAT von (.+?)(?: an .+?)?:\s", event)
+    return m.group(1).strip() if m else ""
+
+
+def _tp_outcome(result: dict) -> str:
+    """Bridge-Ergebnis von teleport_player -> "done", "denied" (die Mod lehnt ab,
+    Bitte verwerfen) oder "retry". Die Texte "nicht freigegeben" (Admin-Liste) und
+    "nicht eindeutig" (mehrere Spieler mit demselben Namen, es wird niemand
+    teleportiert) stehen so in IsuBridge.CmdTeleportPlayer (isubridge.c)."""
+    if result.get("status") == "done":
+        return "done"
+    detail = result.get("detail") or ""
+    if "nicht freigegeben" in detail or "nicht eindeutig" in detail:
+        return "denied"
+    return "retry"
 
 
 class InboxReader:
@@ -512,6 +531,112 @@ _INFO_PREFIXES = (
     "REGEN SETZT EIN", "DU SITZT JETZT IN EINEM FAHRZEUG",
     "DU BIST AUS DEM FAHRZEUG AUSGESTIEGEN",
 )
+
+
+def _digesting_need(state: dict, key: str) -> bool:
+    """A full stomach alone cannot prove that a thirsty survivor drank."""
+    npc, cmd = state.get("npc") or {}, state.get("command") or {}
+    if (AGENT_BR or npc.get("br_mode") or cmd.get("status") != "done"
+            or "nochmal eat" in str(cmd.get("detail", ""))):
+        return False
+    actions = ("drink", "drink_well") if key == "water" else ("eat",)
+    return (cmd.get("action") in actions and _snapshot_number(npc.get(key)) >= 300
+            and _snapshot_number(npc.get("stomach_volume")) >= 30)
+
+
+def _pending_needs(events: list[str], state: dict) -> list[str]:
+    """Remove obsolete or already addressed alerts before the buffered turn."""
+    npc = (state or {}).get("npc") or {}
+    def resolved(event):
+        if event.startswith("DURST:"):
+            key, limit = "water", WATER_LOW
+        elif event.startswith("HUNGER:"):
+            key, limit = "energy", ENERGY_LOW
+        else:
+            return False
+        return _snapshot_number(npc.get(key)) >= limit or _digesting_need(state or {}, key)
+    return [event for event in events if not resolved(event)]
+
+
+def _routine_hold_seconds(step: dict, interval: float) -> float:
+    """Bridge writes and digestion stay protected between polls. Events bypass this gate."""
+    if step.get("wait_for_digestion") or step.get("status") in ("issued", "started", "running", "pending", "busy"):
+        return min(interval, 10.0)
+    return 0.0
+
+
+def _routine_order(bridge, state: dict) -> bool:
+    """Keep the gaps between legs and follow meals free of routine prompts."""
+    npc, cmd = state.get("npc") or {}, state.get("command") or {}
+    if not (AGENT_BR or npc.get("br_mode")) and (
+            npc.get("following") or cmd.get("action") == "stop" or cmd.get("id") == "player_halt"):
+        return True
+    return travel_active(bridge)
+
+
+class _RoutineHandoff:
+    """Throttle an unchanged local request, counting only delivered prompts."""
+
+    def __init__(self, idle: float):
+        self.base = min(300, max(60, idle))
+        self.delay = self.base
+        self.at = 0.0
+        self.anchor = None
+        self.urgent = False
+        self.reason = ""
+        self.pending = ""
+
+    def observe(self, step: dict, state: dict):
+        if (step.get("learning") or {}).get("verified"):
+            self.reason = ""
+        if not step.get("needs_llm"):
+            if step.get("status") not in ("stale", "unavailable"):
+                self.pending = ""
+            return
+        npc = state.get("npc") or {}
+        reason = str(step.get("reason") or "Naechsten Ueberlebensschritt planen")
+        pos = (_snapshot_number(npc.get("pos_x"), 0), _snapshot_number(npc.get("pos_z"), 0))
+        moved = self.anchor and sum((a - b) ** 2 for a, b in zip(pos, self.anchor)) >= STILL_MOVE_M ** 2
+        heat = _snapshot_number(npc.get("heat_comfort"), 0, -1000)
+        urgent = bool(npc.get("bleeding") or npc.get("fighting") or _is_critical(reason)
+                      or heat < -.5 or heat > .8
+                      or any(_snapshot_number(npc.get(key), 5000) < 700 for key in ("water", "energy"))
+                      or any(is_threat(e) and _snapshot_number(e.get("distance"), 999) < 25
+                             for e in state.get("nearby") or []))
+        if reason != self.reason or moved or urgent != self.urgent:
+            self.at = 0.0
+            self.delay = self.base
+            self.anchor = pos
+        self.urgent = urgent
+        self.reason = self.pending = reason
+
+    def due(self, now: float, idle_at: float) -> bool:
+        # An earlier ordinary idle timer must not bypass a pending repeat.
+        return now >= (self.at if self.pending else idle_at)
+
+    def note_sent(self, now: float):
+        if self.pending:
+            self.at = now + self.delay
+            if not self.urgent:
+                self.delay = min(300, self.delay * 2)
+            self.pending = ""
+
+
+def _supply_reading(state: dict) -> str:
+    body = state.get("npc") or {}
+    stock = Provisions(state)
+    readings = " ".join(f"{key}={body.get(key, '?')}" for key in
+                        ("pos_x", "pos_z", "water", "energy", "stomach_volume", "following",
+                         "cargo_free", "cargo_total"))
+    return (f"[VERSORGUNG] {(state.get('world') or {}).get('map_id', '?')} {readings} "
+            f"drink_ml={stock.drink:.0f} food={stock.food:.0f} ready_food={stock.ready_food:.0f}")
+
+
+def _log_supply_outcome(journal, outcome: dict):
+    if outcome.get("action") in ("eat", "drink", "drink_well", "fill_container",
+                                  "pickup", "harvest_crops", "share_supply"):
+        journal.log(f"[VERSORGUNG] {outcome['action']} {outcome.get('target', '')} "
+                    f"bestätigt={outcome.get('verified')} {outcome.get('evidence', '')}")
 
 
 def _is_critical(ev: str) -> bool:
@@ -836,7 +961,17 @@ class TokenTracker:
         return lines
 
 
-def build_mcp_config(profile: str, npc_id: str, voice: str) -> str:
+ROUND_MAP: navigation.RoundMap | None = None
+
+
+def build_mcp_config(profile: str, npc_id: str, voice: str, *,
+                     state=None, mission_rally=False) -> str:
+    global ROUND_MAP
+    br = AGENT_BR or ((state or {}).get("npc") or {}).get("br_mode")
+    mode = "br" if br else "free" if AGENT_FREE else "coop"
+    name = ((state or {}).get("world") or {}).get("map_id") or active_map()
+    token = navigation.round_id(name, world_generation(profile))
+    ROUND_MAP = navigation.RoundMap(profile, name, mode, token, CAMP_POS, fixed=mission_rally)
     cfg = {
         "mcpServers": {
             "dayz": {
@@ -849,6 +984,7 @@ def build_mcp_config(profile: str, npc_id: str, voice: str) -> str:
                 "command": sys.executable,
                 "args": [MCP_SERVER, "--profile", profile,
                          "--npc-id", npc_id, "--agent-name", AGENT_NAME,
+                         "--round-mode", mode, "--map-id", ROUND_MAP.map_id, "--round-id", token,
                          "--voice", voice, "--language", AGENT_LANG,
                          "--outbox", os.path.join(AGENT_HOME, "voice_outbox.jsonl")],
                 # Spielername-Variablen an den MCP-Server durchreichen, damit
@@ -863,6 +999,15 @@ def build_mcp_config(profile: str, npc_id: str, voice: str) -> str:
         }
     }
     path = os.path.join(AGENT_HOME, ".isu-mcp.json")
+    if point := ROUND_MAP.current(state):
+        argv = cfg["mcpServers"]["dayz"]["args"]
+        argv.extend(["--camp", *map(str, point)])
+        if mission_rally:
+            argv.append("--mission-rally")
+        if previous := navigation.previous_camp(path):
+            ROUND_MAP.history.add(previous)
+        for old in sorted(ROUND_MAP.history - {point}):
+            argv.extend(["--retired-camp", *map(str, old)])
     with open(path, "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2)
     return path
@@ -899,8 +1044,7 @@ _MAP_BRIEFINGS = {
         "DICHTEN Wäldern und vielen Lichtungen, kühl-gemäßigt. Es gibt "
         "kontaminierte Gaszonen, in denen du ohne Gasmaske stirbst. Bekannte "
         "Orte: Topolin und Nadbor (Norden), Sitnik, Brena, Radunin, Lembork "
-        "(Landesinneres). {CAMP} In der Kartenmitte (etwa x7900 z6700, grob "
-        "zwischen Radunin und Lembork) ist KEIN "
+        "(Landesinneres). {CAMP} In der Kartenmitte zwischen Radunin und Lembork ist KEIN "
         "Flugplatz/Airfield - erfinde keinen. Welche Orte wirklich um dich "
         "herum liegen, ermittelst du mit observe.\n"
         "WICHTIG: Das ist NICHT Chernarus. Es gibt KEIN Chernogorsk, kein "
@@ -914,7 +1058,8 @@ _MAP_BRIEFINGS = {
         "Dauerschnee, bittere Kälte, ein zentraler Vulkan mit geothermalen "
         "Quellen. DIE KÄLTE IST DIE STÄNDIGE LEBENSGEFAHR - Winterkleidung, "
         "Feuer und warme Getränke sind überlebenswichtig, nasse Kleidung kann "
-        "tödlich sein. Halte dich warm und trockne Kleidung am Feuer. "
+        "tödlich sein. Trockne Kleidung an einem brennenden Feuer, wenn du "
+        "eines findest oder selbst entzünden kannst. "
         "Petropavlovsk-Sakhalinsk ist die größte Hafenstadt "
         "(West-Mitte der Insel). {CAMP} Im Norden ragt der Vulkan auf (höchster Punkt, "
         "Wolf- und Bärengebiet); im Südwesten liegt die große Militärbasis "
@@ -938,8 +1083,7 @@ _MAP_BRIEFINGS = {
         "fülle Flaschen und Kanister an jedem funktionierenden Brunnen und "
         "trag immer Wasser mit. Viele Brunnen und Gebäude sind kaputt und "
         "lassen sich reparieren. Kleidung eher leicht, überhitzen kostet "
-        "Wasser. Die große Stadt im Kartenzentrum liegt bei etwa x8528 "
-        "z8669 (Orientierung). {CAMP}\n"
+        "Wasser. {CAMP}\n"
         "WICHTIG: Das ist NICHT Chernarus, nicht Livonia und nicht Sakhal. "
         "Verwende KEINE Ortsnamen anderer Karten und erfinde keine. Nenne "
         "nur Orte, die du tatsächlich siehst oder über deine Werkzeuge "
@@ -956,16 +1100,29 @@ def camp_sentence() -> str:
     """Lager-/Treffpunkt-Satz aus der ECHTEN Runde (MAP-1): früher stand ein
     fester Wert im Briefing (Nasdara x8528 z8669), während das Menü-Lager bei
     11295/12159 lag - Viktor schickte den Spieler 4,5 km in die falsche Stadt."""
-    pos = CAMP_POS or SPAWN_POS
+    if AGENT_FREE or AGENT_BR:
+        return ""
+    pos = ROUND_MAP.current() if ROUND_MAP else CAMP_POS
     if not pos:
         return ""
-    return f"Euer Lager/Treffpunkt in dieser Runde: x{pos[0]:.0f} z{pos[1]:.0f}."
+    return (f"Euer Treffpunkt in dieser Runde liegt bei x{pos[0]:.0f} z{pos[1]:.0f}. "
+            "Was dort steht und welche Vorräte es gibt, prüfst du vor Ort mit observe.")
+
+
+def _round_map_name() -> str:
+    name = ROUND_MAP.map_id if ROUND_MAP else navigation.map_id(active_map())
+    return "chernarus" if name == "chernarusplus" else name
 
 
 def map_briefing() -> str:
     """Karten-Briefing für die aktive Karte (Fallback Chernarus)."""
-    txt = _MAP_BRIEFINGS.get(active_map(), _MAP_BRIEFINGS["chernarus"])
-    return txt.replace("{CAMP}", camp_sentence()).replace("  ", " ")
+    txt = _MAP_BRIEFINGS.get(_round_map_name(), _MAP_BRIEFINGS["chernarus"])
+    token = f"Runde {ROUND_MAP.token}. " if ROUND_MAP else ""
+    return (txt.replace("{CAMP}", camp_sentence()).replace("  ", " ") +
+            f"\n{token}Auf allen Karten gilt {navigation.AXES}. "
+            "Bei Richtungsangaben move_to oder travel_to mit direction aufrufen, z.B. direction='N'. "
+            "Alte Lagerkoordinaten in CLAUDE.md und memory sind historisch. "
+            "Für den Weg zum Lager zählt der aktuelle Treffpunkt aus observe oder ein ausdrückliches Spielerziel.")
 
 
 def map_change_notice(home: str) -> str:
@@ -973,7 +1130,7 @@ def map_change_notice(home: str) -> str:
     und die aktuelle Karte dort merken. Rückgabe: Hinweis für den ersten
     Weckruf oder "" (gleiche Karte / allererster Lauf). Hintergrund MAP-1:
     Birgits Gedächtnis sagte SAKHAL, Igors und Konrads LIVONIA - auf Nasdara."""
-    cur = active_map() or "chernarus"
+    cur = _round_map_name() or "chernarus"
     path = os.path.join(home, "last_map.txt")
     old = ""
     try:
@@ -989,10 +1146,8 @@ def map_change_notice(home: str) -> str:
     if not old or old == cur:
         return ""
     return (f"KARTENWECHSEL: Du bist jetzt auf {_MAP_NAMES.get(cur, cur)} "
-            f"(vorher {_MAP_NAMES.get(old, old)}). {camp_sentence()} Einträge "
-            f"zur alten Karte in CLAUDE.md/memory sofort als überholt markieren "
-            f"oder löschen - Orte, Lager und Koordinaten von dort gelten hier "
-            f"nicht. ")
+            f"(vorher {_MAP_NAMES.get(old, old)}). {camp_sentence()} Alte Lagerziele "
+            "gedanklich als überholt markieren. Bewahre deine Notizen unverändert auf. ")
 
 
 def spawn_claude(mcp_cfg: str, model: str, character_file: str = "",
@@ -1085,7 +1240,9 @@ def spawn_claude(mcp_cfg: str, model: str, character_file: str = "",
                  "EnterWorktree", "ExitWorktree", "Agent", "ToolSearch"):
         cmd += ["--disallowedTools", tool]
 
-    env = dict(os.environ)
+    env = planner_env(os.environ)
+    if backend == "anthropic-api" and os.environ.get("ANTHROPIC_API_KEY"):
+        env["ANTHROPIC_API_KEY"] = os.environ["ANTHROPIC_API_KEY"]
     # Verschachtelungs-Guards entfernen (Lauf aus einer Claude-Code-Session heraus)
     for key in ("CLAUDECODE", "CLAUDE_CODE", "CLAUDE_CODE_ENTRYPOINT"):
         env.pop(key, None)
@@ -1124,8 +1281,8 @@ def spawn_claude(mcp_cfg: str, model: str, character_file: str = "",
     # falls max zu teuer/langsam wird - unterhalb von max denkt Sonnet dann
     # aber nur noch sporadisch.
     if backend in ("anthropic", "anthropic-api"):
-        if cli_model == "claude-fable-5-1":
-            # 5.1 has always-on adaptive thinking. Never send the old disabled
+        if cli_model in ADAPTIVE_ONLY:
+            # Always-on adaptive thinking. Never send the old disabled
             # setting or MAX_THINKING_TOKENS=0; use effort to limit work instead.
             env.pop("MAX_THINKING_TOKENS", None)
             cmd += ["--settings", '{"alwaysThinkingEnabled": true}',
@@ -1548,7 +1705,7 @@ _DISEASE_NAMES = {
 }
 
 
-def _squad_lines(own_id: str, px: float, pz: float, details: bool = False) -> str:
+def _squad_lines(own_id: str, px: float, pz: float, details: bool = False, *, state=None) -> str:
     """Squad-Zeile laut Schnittstelle C2 (bridge.squad_lines: frische
     arena/squad_state.json, Distanz/Richtung relativ zu px/pz). Fehlt die
     Funktion (älterer bridge-Stand) oder scheitert sie: leer, kein Crash.
@@ -1557,9 +1714,10 @@ def _squad_lines(own_id: str, px: float, pz: float, details: bool = False) -> st
     if fn is None:
         return ""
     try:
+        options = {"state": state} if state and state.get("world") else {}
         if details:
-            return str(fn(own_id, float(px), float(pz), details=True) or "")
-        return str(fn(own_id, float(px), float(pz)) or "")
+            options["details"] = True
+        return str(fn(own_id, float(px), float(pz), **options) or "")
     except Exception:
         return ""
 
@@ -1816,7 +1974,7 @@ def build_respawn_wakeup(new_state: dict, dead_npc: dict, carry_recent: list,
                   f"zuletzt {hd:.0f} m {_compass(hx - nx, hz - nz)} von dir "
                   f"(x={hx:.0f} z={hz:.0f}).")
     else:
-        t += f" Du bist am Lager erwacht (x={nx:.0f} z={nz:.0f})."
+        t += f" Du bist bei x={nx:.0f} z={nz:.0f} erwacht."
     mate = None
     if not br:
         if squad_line:
@@ -1892,8 +2050,8 @@ class EventWatcher:
                 n for n in self.known_players if n not in self.roster_names)
         self.last_health = npc.get("health", 100.0)
         self.last_blood = npc.get("blood", 5000.0)
-        self.water_warned = False
-        self.energy_warned = False
+        self.last_need_warning: dict[str, float] = {}
+        self.need_digest_until: dict[str, float] = {}
         self.infected_warned = False
         self.predator_warned = False
         self.cluster_warned = False
@@ -2042,7 +2200,8 @@ class EventWatcher:
         if age > SITREP_MAX_AGE_SEC:
             return ""
         trig = _sitrep_trigger(text)
-        npc = (self.bridge.read_state() or {}).get("npc") or {}
+        state = self.bridge.read_state() or {}
+        npc = state.get("npc") or {}
         now_line = ""
         if npc.get("spawned"):
             try:
@@ -2050,7 +2209,7 @@ class EventWatcher:
                 pz = float(npc.get("pos_z", 0.0))
             except (TypeError, ValueError):
                 px, pz = self.pos_now
-            now_line = _squad_lines(self.bridge.npc_id, px, pz, details=True)
+            now_line = _squad_lines(self.bridge.npc_id, px, pz, details=True, state=state)
         if now_line:
             out = "Lagezentrum (Stand jetzt): " + now_line
             if trig:
@@ -2125,6 +2284,34 @@ class EventWatcher:
             if a and n:
                 out[a] = n
         return out
+
+    def _poll_needs(self, state: dict, now: float) -> list[str]:
+        """Repeat unresolved alerts without waiting for an entire +500 recovery."""
+        npc = state.get("npc") or {}
+        br = AGENT_BR or npc.get("br_mode")
+        events = []
+        for key, limit, label in (("water", WATER_LOW, "DURST: Wasser"),
+                                  ("energy", ENERGY_LOW, "HUNGER: Energie")):
+            value = _snapshot_number(npc.get(key))
+            if value < 0:
+                continue
+            # BR retains its original one-shot alert and rearm threshold.
+            if value > limit + (500 if br else 100):
+                self.last_need_warning.pop(key, None)
+            # A new travel leg immediately replaces the sip in the main
+            # command slot. Keep brief evidence of *which* need was met.
+            if _digesting_need(state, key):
+                self.need_digest_until[key] = now + 15
+            if _snapshot_number(npc.get("stomach_volume")) < 30:
+                self.need_digest_until.pop(key, None)
+            if value >= limit or (not br and value >= 300 and now < self.need_digest_until.get(key, 0)):
+                continue
+            last = self.last_need_warning.get(key)
+            if last is not None and (br or now - last < (45 if value < 300 else 120)):
+                continue
+            self.last_need_warning[key] = now
+            events.append(f"{label} nur noch {value:.0f}.")
+        return events
 
     def poll(self) -> tuple[list[str], dict]:
         state = self.bridge.read_state() or {}
@@ -2381,19 +2568,7 @@ class EventWatcher:
         self.last_health = health
         self.last_blood = blood
 
-        # Vitalwerte (gelatcht bis wieder ok)
-        water = npc.get("water", 5000.0)
-        energy = npc.get("energy", 5000.0)
-        if water < WATER_LOW and not self.water_warned:
-            self.water_warned = True
-            events.append(f"DURST: Wasser nur noch {water:.0f}.")
-        if water > WATER_LOW + 500:
-            self.water_warned = False
-        if energy < ENERGY_LOW and not self.energy_warned:
-            self.energy_warned = True
-            events.append(f"HUNGER: Energie nur noch {energy:.0f}.")
-        if energy > ENERGY_LOW + 500:
-            self.energy_warned = False
+        events += self._poll_needs(state, now_b)
 
         # Kälte (gelatcht): unter -0.5 friert er ernsthaft
         heat = npc.get("heat_comfort", 0.0)
@@ -2453,7 +2628,8 @@ class EventWatcher:
                 or bool(npc.get("fighting"))
                 or bool(npc.get("following"))
                 or bool(npc.get("in_vehicle"))
-                or bool(npc.get("unconscious")))
+                or bool(npc.get("unconscious"))
+                or (not AGENT_BR and not npc.get("br_mode") and _routine_order(self.bridge, state)))
         moved = True
         if self.still_anchor is not None:
             dx = px - self.still_anchor[0]
@@ -2478,15 +2654,19 @@ class EventWatcher:
         # Text nannte explore_step als erste Option - Birgit pendelte am
         # 24.10. 20 min lang Erkundungsbögen um ihren Treffpunkt, 190 m vor
         # Igor und Konrad. "seit N Sekunden" aktualisiert die Zustellung.
-        mate = _nearest_mate(_squad_lines(self.bridge.npc_id, px, pz))
-        if mate and mate["dist"] > STILL_FAR_MATE_M and not AGENT_BR:
+        group = coordination.meeting_point(self.bridge.npc_id, state) if not AGENT_BR else None
+        mate = _nearest_mate(_squad_lines(self.bridge.npc_id, px, pz, state=state))
+        if group and group["distance"] > STILL_FAR_MATE_M:
+            todo = (f"Gruppe bei {group['name']} in {group['distance']:.0f} m {group['direction']}. "
+                    "Wenn du aufschließen willst, nutze regroup(player_name='Gruppe').")
+        elif mate and mate["dist"] > STILL_FAR_MATE_M and not AGENT_BR:
             todo = (f"ZUERST travel_to zum nächsten Kameraden ({mate['name']}, "
                     f"{mate['dist']:.0f} m {mate['dir']}, x={mate['x']:.0f} "
                     f"z={mate['z']:.0f}) - läuft im Hintergrund. Sonst: "
-                    f"loot_area oder dress_best/kochen am Lager.")
+                    f"loot_area oder dress_best. Kochen nur am beobachteten Feuer.")
         else:
             todo = ("loot_area, explore_step, travel_to zu einem Ziel, "
-                    "dress_best/kochen am Lager oder follow zum Squad.")
+                    "dress_best oder follow zum Squad.")
         return [(f"STILLSTAND: Du stehst seit {standing:.0f} Sekunden "
                  f"unbewegt bei x={px:.0f} z={pz:.0f} und nichts läuft. "
                  f"Rumstehen ist gefährlich (Infizierte, Auskühlung) und "
@@ -2659,8 +2839,7 @@ class EventWatcher:
         fire_near = False
         for e in state.get("nearby", []):
             dist = e.get("distance", 9999)
-            cls = (e.get("classname") or "").lower()
-            if "fireplace" in cls and dist <= CAMPFIRE_FIRE_DIST:
+            if e.get("kind") == "fire_burning" and dist <= CAMPFIRE_FIRE_DIST:
                 fire_near = True
                 continue
             # Auch kind=="ai": die Mod klassifiziert KI-Kameraden als "ai",
@@ -2675,27 +2854,60 @@ class EventWatcher:
             return []
         self.campfire_next = time.monotonic() + CAMPFIRE_COOLDOWN_SEC
         who = ", ".join(mates[:3])
-        return [f"LAGERFEUER-RUNDE: Du stehst mit {who} am Feuer und es ist "
-                f"gerade ruhig. Nutze den Moment für EINE kurze Anekdote, "
-                f"EINE Frage an einen Kameraden oder EINE Erinnerung aus "
-                f"deinem memory/-Ordner (say_voice). EIN Zug - danach ganz "
-                f"normal weiter."]
+        return [f"LAGERFEUER-RUNDE: In deiner Nähe ({who}) ist es gerade ruhig. "
+                "Stell eine kurze Frage oder erzähl eine Anekdote (say_voice). "
+                "Sprich über Erinnerungen in der Vergangenheit. Ein Satz, dann normal weiter."]
+
+
+def _snapshot_number(value, default=-1.0, minimum=0.0) -> float:
+    """0 ist ein echter Messwert. Fehlende/ungültige Werte bleiben unbekannt."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and minimum <= value <= 2147483647:
+        return float(value)
+    return default
+
+
+def _provision_snapshot(item: dict) -> dict:
+    """Zustand genau dieses Exemplars, auch bei mehreren gleichen Flaschen."""
+    if item.get("kind") not in ("food", "drink"):
+        return {}
+    if not any(k in item for k in ("quantity", "health", "temperature", "frozen", "food_stage",
+                                   "liquid_type", "agents", "is_sealed", "food_safe", "liquid_safe")):
+        return {}  # Alte Snapshots enthalten nur den Klassennamen und ggf. den Slot.
+    return {
+        "quantity": _snapshot_number(item.get("quantity")),
+        "health": _snapshot_number(item.get("health")),
+        "temperature": _snapshot_number(item.get("temperature"), -1000.0, -273.15),
+        "frozen": bool(item.get("frozen")),
+        "food_stage": int(_snapshot_number(item.get("food_stage"), 0)),
+        "liquid_type": int(_snapshot_number(item.get("liquid_type"))),
+        "agents": int(_snapshot_number(item.get("agents"))),
+        "is_sealed": bool(item.get("is_sealed")),
+        "food_safe": bool(item.get("food_safe", True)),
+        "liquid_safe": bool(item.get("liquid_safe", True)),
+    }
 
 
 def save_inventory_snapshot(state: dict) -> None:
     npc = state.get("npc", {})
-    if not npc.get("alive"):
+    inventory = state.get("inventory")
+    if not npc.get("alive") or not isinstance(inventory, list):
         return
     # worn/slot mitsichern (RESTORE-2): ohne sie zog der Restore mitgeführte
     # Ersatzkleidung an und tauschte die getragenen Stücke aus.
     items = [{"classname": i.get("classname", ""), "kind": i.get("kind", "other"),
-              "worn": bool(i.get("worn")), "slot": i.get("slot", "") or ""}
-             for i in state.get("inventory", []) if i.get("classname")]
-    if not items:
+              "worn": bool(i.get("worn")), "slot": i.get("slot", "") or "",
+              **_provision_snapshot(i)}
+             for i in inventory if isinstance(i, dict) and i.get("classname")]
+    vitals = {name: _snapshot_number(npc.get(name)) for name in ("water", "energy")}
+    vitals = {name: value for name, value in vitals.items() if value >= 0}
+    # Ein leeres Inventar mit gültigen Vitalwerten ist ein echter Zustand.
+    # Sonst würden verbrauchte letzte Vorräte beim Neustart wieder auftauchen.
+    if not items and (inventory or not vitals):
         return
     snapshot = {
         "items": items,
         "hands": npc.get("in_hands", ""),
+        "vitals": vitals,
         "saved": datetime.now().isoformat(timespec="seconds"),
     }
     tmp = SNAPSHOT_FILE + ".tmp"
@@ -2707,7 +2919,12 @@ def save_inventory_snapshot(state: dict) -> None:
 def load_inventory_snapshot() -> dict | None:
     try:
         with open(SNAPSHOT_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
+        if isinstance(data, list):
+            return {"items": data} if data else None
+        if isinstance(data, dict) and isinstance(data.get("items"), list):
+            return data
+        return None
     except (FileNotFoundError, json.JSONDecodeError):
         return None
 
@@ -2717,7 +2934,8 @@ def restore_inventory(bridge: Bridge, journal: Journal, snapshot: dict) -> None:
     raw = snapshot.get("items", [])[:80]
     # Altes Format (reine Classnames) tolerieren
     items = [i if isinstance(i, dict) else {"classname": i, "kind": "other"}
-             for i in raw]
+             for i in raw if (isinstance(i, str) and i)
+             or (isinstance(i, dict) and isinstance(i.get("classname"), str) and i["classname"])]
 
     # Reihenfolge entscheidet über das ÜBERLEBEN.
     # Seit 08.09.2026: KLEIDUNG ZUERST, und zwar per give_wear (Mod erzeugt das
@@ -2774,10 +2992,17 @@ def restore_inventory(bridge: Bridge, journal: Journal, snapshot: dict) -> None:
         return (result.get("status") == "done"
                 and str(result.get("detail") or "").startswith("am Boden"))
 
+    def _give(item: dict) -> dict:
+        data = _provision_snapshot(item)
+        # Enforce kann bei fehlendem JSON-Feld trotzdem ein leeres
+        # IsuItemInfo erzeugen. Nur der Klassenname markiert echte Messwerte.
+        extra = {"restored_item": {"classname": item["classname"], **data}} if data else {}
+        return bridge.run("give_item", text=item["classname"], timeout=10, **extra)
+
     journal.log(f"Stelle Inventar wieder her ({len(items)} Items)...")
     ok = 0
     worn = 0
-    failed: list[tuple[str, str]] = []
+    failed: list[dict] = []
     ground: list[str] = []
     for item in items:
         cn = item["classname"]
@@ -2791,15 +3016,13 @@ def restore_inventory(bridge: Bridge, journal: Journal, snapshot: dict) -> None:
                     worn += 1
                 continue
             # Ältere Mod ohne give_wear oder echter Fehlschlag: alter Weg
-            result = bridge.run("give_item", text=cn, timeout=10)
-        else:
-            result = bridge.run("give_item", text=cn, timeout=10)
+        result = _give(item)
         if _on_ground(result):
             ground.append(cn)
         elif result.get("status") == "done":
             ok += 1
         else:
-            failed.append((cn, _reason(result)))
+            failed.append(item)
 
     hands = snapshot.get("hands", "")
     if hands:
@@ -2807,8 +3030,9 @@ def restore_inventory(bridge: Bridge, journal: Journal, snapshot: dict) -> None:
 
     # Hand-Equip macht ggf. einen Schulterplatz frei: ein Retry-Durchgang
     still_failed: list[tuple[str, str]] = []
-    for classname, _first in failed:
-        result = bridge.run("give_item", text=classname, timeout=10)
+    for item in failed:
+        classname = item["classname"]
+        result = _give(item)
         if _on_ground(result):
             ground.append(classname)
         elif result.get("status") == "done":
@@ -2854,15 +3078,33 @@ def _restore_loadout(bridge: Bridge) -> str:
     return "IsuRestoreLoadout" if os.path.isfile(path) else "FreshSpawnLoadout"
 
 
+def _restore_vitals(bridge: Bridge, journal: Journal, snapshot: dict) -> None:
+    vitals = snapshot.get("vitals")
+    if not isinstance(vitals, dict):
+        return
+    water = _snapshot_number(vitals.get("water"))
+    energy = _snapshot_number(vitals.get("energy"))
+    if water < 0 and energy < 0:
+        return
+    result = bridge.run("restore_vitals", x=water, z=energy, timeout=10)
+    if result.get("status") != "done":
+        journal.log("Vitalwerte nicht wiederhergestellt: " + (result.get("detail") or "Bridge prüfen"))
+    else:
+        journal.log("Vitalwerte wiederhergestellt: " + (result.get("detail") or "ok"))
+
+
 def ensure_body(bridge: Bridge, journal: Journal, restore: bool = True,
                 loadout_default: str = "", fresh: bool = False,
-                spawn_pos: tuple[float, float] | None = None) -> bool:
+                spawn_pos: tuple[float, float] | None = None,
+                restore_vitals: bool = True) -> bool:
     """fresh=True (Menü-Loadout gewählt): der Körper wird IMMER frisch mit
     loadout_default gespawnt - ein noch lebender/übernommener Alt-Körper
     würde sonst mit seinem alten Inventar weiterlaufen und die Menü-Wahl
     stillschweigend überschreiben.
     spawn_pos: abweichender Spawnpunkt (Koop-Respawn neben dem Spieler);
-    None = Lager (SPAWN_POS). Die adopt-Prüfung misst gegen denselben Punkt."""
+    None = Lager (SPAWN_POS). Die adopt-Prüfung misst gegen denselben Punkt.
+    Beim Neustart Wasser/Energie nach dem Ausrüsten setzen. Ein neues Leben
+    nach Tod behält die Startwerte, sonst droht bei Hunger eine Todesschleife."""
     pos = spawn_pos or SPAWN_POS
     state = bridge.read_state() or {}
     npc = state.get("npc", {})
@@ -2907,7 +3149,7 @@ def ensure_body(bridge: Bridge, journal: Journal, restore: bool = True,
     # Erster Spawn ohne Snapshot: Berufs-Loadout des Agenten
     snapshot = None
     loadout = loadout_default
-    if restore:
+    if restore and not (fresh and loadout_default):
         snapshot = load_inventory_snapshot()
         if snapshot:
             # nackter Start - das Inventar kommt gleich aus dem Snapshot zurück
@@ -2934,6 +3176,8 @@ def ensure_body(bridge: Bridge, journal: Journal, restore: bool = True,
 
     if snapshot:
         restore_inventory(bridge, journal, snapshot)
+        if restore_vitals:
+            _restore_vitals(bridge, journal, snapshot)
     return True
 
 
@@ -3205,19 +3449,27 @@ def main() -> int:
         return 0
 
     # Spieler-Komfort: zum NPC teleportieren (sofort oder sobald er joint).
-    # tp_requested = Spieler hat "tp" im Chat/Funk gesagt (jederzeit möglich).
+    # tp_requesters = Spieler, die "tp" im Chat/Funk gesagt haben (jederzeit möglich), in
+    # Reihenfolge als (Name, Zeitpunkt). Die Mod teleportiert genau diesen Spieler und lehnt ab,
+    # wenn admins.txt aktiv ist und er kein Admin ist. Funk-"tp" (Mikrofon = Host) und die
+    # Automatik beim Start tragen keinen Namen: die Mod nimmt dann den ersten freigegebenen Spieler.
     tp_pending = not args.no_tp
-    tp_requested = False
+    tp_requesters: list[tuple[str, float]] = []
+    TP_REQUEST_TTL = 30.0  # Bitten, die so lange nicht klappen (Name nicht gefunden), fallen weg
 
-    def try_tp() -> bool:
+    def queue_tp(name: str) -> None:
+        if not any(n == name for n, _t in tp_requesters):
+            tp_requesters.append((name, time.monotonic()))
+
+    def try_tp(requester: str = "") -> str:
+        """"done", "denied" (Mod lehnt ab: Bitte verwerfen) oder "retry"."""
         state = bridge.read_state() or {}
         if state.get("command", {}).get("status") == "running":
-            return False  # laufenden Befehl des Gehirns nicht verdrängen
-        r = bridge.run("teleport_player", timeout=10)
-        return r.get("status") == "done"
+            return "retry"  # laufenden Befehl des Gehirns nicht verdrängen
+        return _tp_outcome(bridge.run("teleport_player", timeout=10, text=requester))
 
     if tp_pending:
-        if try_tp():
+        if try_tp() == "done":
             journal.log("Spieler zum NPC teleportiert.")
             tp_pending = False
         else:
@@ -3236,7 +3488,9 @@ def main() -> int:
             if os.path.exists(stale):
                 os.remove(stale)
 
-    mcp_cfg = build_mcp_config(args.profile, args.npc_id, args.voice)
+    mcp_cfg = build_mcp_config(args.profile, args.npc_id, args.voice, state=bridge.recent_state(),
+                               mission_rally=bool(args.mission and args.rally_x is not None
+                                                  and args.rally_z is not None))
     _cli_model, _benv, backend = resolve_backend(args.model)
     if backend == "anthropic-api":
         if not os.environ.get("ANTHROPIC_API_KEY"):
@@ -3251,7 +3505,7 @@ def main() -> int:
     elif is_native_backend(args.model):
         journal.log(f"Backend: {backend}; gemeinsame DayZ-Werkzeuge und Gedächtnis. "
                     "Codex/Gemini/Antigravity CLI nutzen den vorhandenen Login mit dessen Limits; "
-                    "Mistral/Moonshot werden über den eigenen API-Key abgerechnet. "
+                    "Mistral/Moonshot/DeepSeek werden über den eigenen API-Key abgerechnet. "
                     "Kein automatischer Anbieterwechsel.")
     elif backend != "anthropic":
         journal.log(f"Fremd-Backend: {args.model} -> {backend} - der Dienst "
@@ -3261,7 +3515,7 @@ def main() -> int:
                     f"über den Max-Plan; USD-Anzeige im Journal gilt nur "
                     f"für Claude-Modelle.")
     proc = spawn_claude(mcp_cfg, args.model, args.character, args.turn_limit)
-    if _cli_model == "claude-fable-5-1":
+    if backend in ("anthropic", "anthropic-api") and _cli_model in ADAPTIVE_ONLY:
         think_note = ("Adaptives Denken immer aktiv; effort="
                       + os.environ.get("ISU_THINKING_EFFORT", "low"))
     elif AGENT_THINKING > 0 and backend in ("anthropic", "anthropic-api"):
@@ -3354,12 +3608,10 @@ def main() -> int:
         if gen_old and gen_old != gen_now:
             wipe_hint = (
                 "WICHTIG - SERVER-NEUSTART SEIT DEINEM LETZTEN EINSATZ: Die "
-                "Welt wurde neu geladen. Abgelegte Items, Zelt-/Depot-Inhalte, "
-                "Leichen und alles, was niemand am Koerper trug, sind sehr "
-                "wahrscheinlich WEG. Vertraue keiner Bestands-Erinnerung: "
-                "pruefe vor Ort mit observe und loesche veraltete "
-                "Bestands-Eintraege sofort aus deinem Gedaechtnis "
-                "(CLAUDE.md und memory/*.md). ")
+                "Welt wurde neu geladen. Alte Lagerziele sind historisch. "
+                "Prüfe vor Ort mit observe, was du jetzt siehst. "
+                "Melde nur bestätigte Zustände und Mengen. Ein Neustart "
+                "allein sagt nichts über den Inhalt eines Depots aus. ")
             journal.log(f"[WIPE] Neue Welt-Generation: {gen_old} -> {gen_now}")
         try:
             with open(gen_file, "w", encoding="utf-8") as f:
@@ -3374,6 +3626,9 @@ def main() -> int:
     # frei (auch falls der Aufrufer versehentlich --rally mitgibt).
     rally_active = (args.rally_x is not None and args.rally_z is not None
                     and not args.free)
+    if rally_active and ROUND_MAP and (rally := ROUND_MAP.current()):
+        args.rally_x, args.rally_z = rally
+    rally_pending = rally_active
     if args.once:
         first_msg = args.once
     elif args.mission:
@@ -3450,8 +3705,8 @@ def main() -> int:
     # Denken kommt das erste Event eines Folgezuges spät - die Rotation wartet
     # dann länger, damit sie keinen gerade anlaufenden Zug abwürgt.
     gate = TurnGate(native=is_native_backend(args.model))
-    thinking_active = (_cli_model == "claude-fable-5-1"
-                       or (AGENT_THINKING > 0 and backend in ("anthropic", "anthropic-api")))
+    thinking_active = (backend in ("anthropic", "anthropic-api")
+                       and (_cli_model in ADAPTIVE_ONLY or AGENT_THINKING > 0))
     rotate_quiet = IDLE_QUIET_ROTATE_THINKING if thinking_active else IDLE_QUIET_ROTATE
 
     def log_wakeup(msg: str, note: str = "") -> None:
@@ -3463,16 +3718,52 @@ def main() -> int:
         if len(flat) > 200:
             journal.log("[WECKRUF-INHALT] " + flat[:1200])
 
+    last_camp = ROUND_MAP.current() if ROUND_MAP else None
+
+    def with_camp_reading(message: str) -> str:
+        # Appended last so even a buffered wake-up or an old reminder gets
+        # corrected by the current world, without waking an extra model turn.
+        nonlocal last_camp
+        if AGENT_BR:
+            return message
+        live = bridge.recent_state()
+        if not live:
+            return message
+        point = ROUND_MAP.current(live) if ROUND_MAP else None
+        if point and rally_active:
+            args.rally_x, args.rally_z = point
+        if re.search(r"\b(?:nord|süd|ost|west|north|south|east)\w*", message, re.I):
+            message += "\n" + navigation.AXES
+        if point and (point != last_camp or re.search(r"lager|treffpunkt|camp|rally", message, re.I)):
+            message += "\n" + ROUND_MAP.hint(live)
+            last_camp = point
+        hint = camp.wake_hint(live, point, message)
+        return message + "\n" + hint if hint else message
+
+    next_sighting = next_supply_log = 0.0
     def collect_events() -> tuple[list[str], dict]:
         """Welt-Ereignisse + Funk einsammeln (tp-Bitten herausgefiltert)."""
-        nonlocal tp_requested
+        nonlocal next_sighting, next_supply_log, rally_pending
         events, state = watcher.poll()
+        if (not AGENT_BR and state and (state.get("npc") or {}).get("alive")
+                and time.monotonic() >= next_sighting and bridge.has_recent_state()):
+            # Also record discoveries on player-directed journeys, without
+            # issuing commands or interrupting the current assignment.
+            next_sighting = time.monotonic() + 8
+            foraging.observe(bridge, state)
+            body = state["npc"]
+            if (rally_pending and body.get("pos_x") is not None and body.get("pos_z") is not None
+                    and (body["pos_x"] - args.rally_x) ** 2 + (body["pos_z"] - args.rally_z) ** 2 <= 25 ** 2):
+                rally_pending = False
+            if time.monotonic() >= next_supply_log:
+                next_supply_log = time.monotonic() + 60
+                journal.log(_supply_reading(state))
         # Battle-Royale = Funkstille: keinen Funk lesen (auch keine tp-Bitte),
         # damit sich die Gegner nicht koordinieren können (R1).
         for funk in (inbox.poll() if not AGENT_BR else []):
             text = (funk.get("text") or "").strip()
             if text.lower().rstrip(".!") == "tp":
-                tp_requested = True
+                queue_tp("")  # Funk kommt vom Mikrofon des Hosts: Mod nimmt den ersten freigegebenen Spieler
                 continue
             # Routine-Sitreps des Lagezentrums wandern in den Info-Digest
             # (kein eigener Zug), Prio-Funk und alles andere weckt normal.
@@ -3483,7 +3774,7 @@ def main() -> int:
         kept = []
         for e in events:
             if e.startswith("CHAT von ") and e.rstrip().lower().endswith('"tp"'):
-                tp_requested = True
+                queue_tp(_chat_event_sender(e))
             else:
                 kept.append(e)
         return kept, state
@@ -3517,6 +3808,7 @@ def main() -> int:
                                                        time.monotonic(), watcher),
                                 smalltalk=watcher.drain_smalltalk(),
                                 events_title="AKTUELL BEIM ERWACHEN")
+        first_msg = with_camp_reading(first_msg)
         send_user(proc, first_msg)
         gate.note_send(reader, brake=False)
         log_wakeup(first_msg)
@@ -3544,9 +3836,8 @@ def main() -> int:
         event_since_tick = True   # echtes Ereignis seit dem letzten Routine-Tick?
         survival_deadline = time.monotonic() + args.survival_interval
         survival_memory = os.path.join(AGENT_HOME, "survival_learning.json")
-        survival_handoff_at = 0.0
-        survival_handoff = ""
-        survival_busy = False
+        handoff = _RoutineHandoff(args.idle)
+        routine_hold_until = 0.0
         last_brain_failed = False
         backend_retry_at = 0.0
         backend_failures = 0
@@ -3579,6 +3870,7 @@ def main() -> int:
                 if idle_backoff != 1:
                     idle_backoff = 1
                     journal.log(f"[IDLE] zurück auf {args.idle}s")
+            msg = with_camp_reading(msg)
             send_user(proc, msg)
             mid_turn = gate.note_send(reader)
             log_wakeup(msg, "(mitten im Zug) " if mid_turn else "")
@@ -3741,6 +4033,7 @@ def main() -> int:
                                        events=pend, smalltalk=watcher.drain_smalltalk(),
                                        events_title="SEIT DEINEM LETZTEN ZUG")
                 gate.reset()
+                handover = with_camp_reading(handover)
                 send_user(proc, handover)
                 gate.note_send(reader, brake=False)
                 log_wakeup(handover, "(nach Rotation) ")
@@ -3759,10 +4052,22 @@ def main() -> int:
                         journal.log("[DRINGEND] " + ev[:110].replace("\n", " ")
                                     + " - " + _urgent_note(state))
                     break
-            if (tp_pending or tp_requested) and try_tp():
+            if tp_pending and try_tp() == "done":
                 journal.log("Spieler zum NPC teleportiert.")
                 tp_pending = False
-                tp_requested = False
+            if tp_requesters:
+                tp_name, tp_since = tp_requesters[0]
+                tp_res = try_tp(tp_name)
+                tp_who = tp_name or "Funk"
+                if tp_res == "done":
+                    journal.log("Spieler zum NPC teleportiert (tp-Bitte von " + tp_who + ").")
+                    tp_requesters.pop(0)
+                elif tp_res == "denied":
+                    journal.log("tp-Bitte von " + tp_who + " abgelehnt (admins.txt).")
+                    tp_requesters.pop(0)
+                elif time.monotonic() - tp_since > TP_REQUEST_TTL:
+                    journal.log("tp-Bitte von " + tp_who + " verworfen (nicht umsetzbar).")
+                    tp_requesters.pop(0)
 
             snapshot_tick += 1
             if snapshot_tick % 5 == 0:
@@ -3837,7 +4142,7 @@ def main() -> int:
                     death_times.clear()      # nach der Pause neuer Anlauf
                     ensure_body(bridge, journal, restore=not args.no_restore,
                                 loadout_default=args.loadout,
-                                fresh=args.fresh_loadout)
+                                fresh=args.fresh_loadout, restore_vitals=False)
                     proc = spawn_claude(mcp_cfg, args.model, args.character,
                                         args.turn_limit)
                     reader = BrainReader(proc, journal, tracker)
@@ -3846,6 +4151,8 @@ def main() -> int:
                     buffered = []
                     buffered_at = {}
                     buffer_deadline = 0.0
+                    routine_hold_until = 0.0
+                    handoff = _RoutineHandoff(args.idle)
                     rotate_pending = False
                     last_ctx = 0
                     turns_since_rotate = 0
@@ -3863,7 +4170,7 @@ def main() -> int:
                     cap_extra = ""
                     if not AGENT_BR and cap_npc.get("spawned"):
                         sq = _squad_lines(bridge.npc_id, cap_npc.get("pos_x", 0.0),
-                                          cap_npc.get("pos_z", 0.0))
+                                          cap_npc.get("pos_z", 0.0), state=cap_state)
                         if sq:
                             cap_extra += f" Squad jetzt: {sq}."
                     if not weapon_status(cap_state)[0]:
@@ -3881,6 +4188,7 @@ def main() -> int:
                                           events=take_fresh_events(),
                                           smalltalk=watcher.drain_smalltalk())
                     gate.reset()
+                    cap_msg = with_camp_reading(cap_msg)
                     send_user(proc, cap_msg)
                     gate.note_send(reader, brake=False)
                     log_wakeup(cap_msg, "(TOD-CAP) ")
@@ -3893,6 +4201,7 @@ def main() -> int:
                             f"<{DEATH_WINDOW_SEC:.0f}s), spawne neuen...")
                 # Leichen-Position merken, BEVOR der neue Körper spawnt -
                 # die Leiche bleibt lootbar (kind=corpse) liegen
+                rally_pending = rally_active
                 dead_state = bridge.read_state() or {}
                 dead_npc = dead_state.get("npc", {})
                 # Koop-Gruppenmodus: neben dem nächsten Menschen erwachen statt
@@ -3913,7 +4222,7 @@ def main() -> int:
                 LAST_RESTORE_GROUND.clear()
                 ensure_body(bridge, journal, restore=not args.no_restore,
                             loadout_default=args.loadout,
-                            fresh=args.fresh_loadout, spawn_pos=spawn_pos)
+                            fresh=args.fresh_loadout, spawn_pos=spawn_pos, restore_vitals=False)
                 # Frische Claude-Session: das Gehirn darf NICHT mit dem kompletten
                 # Vor-Tod-Kontext (100+ Züge) weiterdenken. Sonst handelt es nach
                 # dem Respawn auf alten Positionen/Plänen, jagt verschwundene
@@ -3928,6 +4237,8 @@ def main() -> int:
                 buffered = []  # alte Ereignisse betreffen das alte Leben
                 buffered_at = {}
                 buffer_deadline = 0.0
+                routine_hold_until = 0.0
+                handoff = _RoutineHandoff(args.idle)
                 rotate_pending = False
                 last_ctx = 0
                 turns_since_rotate = 0
@@ -3950,7 +4261,7 @@ def main() -> int:
                 squad_line = ""
                 if not AGENT_BR and new_npc.get("spawned"):
                     squad_line = _squad_lines(bridge.npc_id, new_npc.get("pos_x", 0.0),
-                                              new_npc.get("pos_z", 0.0))
+                                              new_npc.get("pos_z", 0.0), state=new_state)
                 wake = build_respawn_wakeup(
                     new_state, dead_npc, carry_recent,
                     died_in_vehicle=died_in_vehicle, died_uncon=died_uncon,
@@ -3962,6 +4273,7 @@ def main() -> int:
                                    events=take_fresh_events(),
                                    smalltalk=watcher.drain_smalltalk())
                 gate.reset()
+                wake = with_camp_reading(wake)
                 send_user(proc, wake)
                 gate.note_send(reader, brake=False)
                 # Den ganzen Respawn-Weckruf protokollieren (DR-4/VI-13).
@@ -3973,6 +4285,13 @@ def main() -> int:
             # Bündelung: nicht-kritische Ereignisse erst ~15 s sammeln, dann
             # als EIN Weckruf. Kritisches (Tod/Schaden/Gefahr), Spieler-Events
             # und REISE-Meldungen (Ankunft = Plan soll sofort weitergehen) sofort.
+            if buffered:
+                # Auch ein laufender Modellzug kann seit dem ersten Alarm
+                # gegessen/getrunken haben. Keine Folgeanfrage für alte Werte.
+                buffered = _pending_needs(buffered, state)
+                if not buffered:
+                    buffer_deadline = 0.0
+                    buffered_at.clear()
             if buffered and buffer_deadline == 0.0:
                 buffer_deadline = time.monotonic() + EVENT_BUNDLE_SEC
             has_critical = any(_is_critical(e) for e in buffered)
@@ -4017,40 +4336,42 @@ def main() -> int:
             # Controller respektiert Mailbox, Reise, Follow und frische Snapshots.
             # Nur im echten Leerlauf des Gehirns (TurnGate), sonst schickte er
             # Bridge-Befehle parallel zu einem laufenden Zug.
-            survival_busy = False
+            # Das Sammelfenster für reine Hunger-/Durstmeldungen nutzen.
+            # Unbeantwortete Warnungen gehen beim Fristablauf normal ans Modell.
+            only_needs = not bundle_ready and all(e.startswith(("DURST:", "HUNGER:")) for e in buffered)
             if (not args.no_autonomy and not args.once and not AGENT_BR
                     and not rotate_pending
                     and gate.idle(reader, IDLE_QUIET_SURVIVAL)
-                    and (not buffered or time.monotonic() < backend_retry_at)
+                    and (not buffered or only_needs or time.monotonic() < backend_retry_at)
                     and time.monotonic() >= survival_deadline):
                 survival_deadline = time.monotonic() + args.survival_interval
                 try:
                     step = survival_tick(bridge, agent_name=AGENT_NAME,
                                          memory_path=survival_memory,
-                                         allow_explore=bool(args.free and not human_near))
-                    survival_busy = step.get("status") in ("issued", "started", "running", "pending", "busy")
+                                         allow_explore=bool(args.free and not human_near),
+                                         allow_supply_trip=not (args.free or human_near or rally_pending or args.mission))
+                    _log_supply_outcome(journal, step.get("learning") or {})
+                    hold = _routine_hold_seconds(step, args.survival_interval)
+                    routine_hold_until = time.monotonic() + hold
                     if step.get("action") and step.get("status") in ("issued", "started"):
                         reason = str(step.get("reason") or step["action"])
                         journal.log(f"[SURVIVAL] {step['action']}: {reason}")
                         _set_nameplate_intent(reason)
-                    if step.get("needs_llm"):
-                        reason = str(step.get("reason") or "Naechsten Ueberlebensschritt planen")
-                        now_step = time.monotonic()
-                        if now_step >= survival_handoff_at:
-                            survival_handoff = reason
-                            survival_handoff_at = now_step + max(60, args.idle)
-                    elif survival_busy:
-                        survival_handoff = ""
+                    handoff.observe(step, state)
                 except (OSError, ValueError, TypeError) as exc:
                     journal.log(f"[SURVIVAL] Schritt ausgelassen: {exc}")
                     survival_deadline = time.monotonic() + 30
 
             # Auch zwischen zwei lokalen Ticks keine Routineentscheidung mitten
             # in einen soeben gestarteten Bridge-Befehl hinein senden.
-            current_cmd = (bridge.read_state() or {}).get("command") or {}
+            current_state = bridge.read_state() or state
+            current_cmd = current_state.get("command") or {}
+            order_active = _routine_order(bridge, current_state)
+            if order_active:
+                handoff.pending = ""
             local_action_running = (current_cmd.get("status") == "running" or
-                                    os.path.exists(bridge.cmd_file) or survival_busy
-                                    or travel_active(bridge))
+                                    os.path.exists(bridge.cmd_file) or time.monotonic() < routine_hold_until
+                                    or order_active)
 
             # Zustellung: Routine nur im Leerlauf und nicht während einer
             # vorgemerkten Rotation (sie fährt dann im Handover mit, nichts
@@ -4076,11 +4397,10 @@ def main() -> int:
             # Gate (idle_deadline selbst wird an mehreren Stellen - Zug-Ende,
             # Dispatch - immer mit dem Basis-idle gesetzt; der Faktor gehört
             # nur in die Routine-Tick-Rechnung, nicht in die Event-Pfade).
-            elif (not rotate_pending and not local_action_running
+            elif (not buffered and not rotate_pending and not local_action_running
                   and gate.idle(reader, IDLE_QUIET_TICK)
                   and time.monotonic() >= backend_retry_at
-                  and (survival_handoff or time.monotonic() >= idle_deadline
-                      + (idle_backoff - 1) * args.idle)):
+                  and handoff.due(time.monotonic(), idle_deadline + (idle_backoff - 1) * args.idle)):
                 # Kein echtes Ereignis seit dem vorigen Routine-Tick: Abstand
                 # verdoppeln (1 -> 2 -> 4, Cap 4). Im BR-Modus fest 1; bei
                 # Mensch in Sichtweite ebenfalls nie strecken. Und NIE
@@ -4127,10 +4447,10 @@ def main() -> int:
                 if smalltalk:
                     tick = ("FUNKGEPLAUDER der anderen seither: " + smalltalk
                             + "\n\n" + tick)
-                if survival_handoff:
-                    tick = "SURVIVAL-HINWEIS: " + survival_handoff + "\n\n" + tick
-                    survival_handoff = ""
+                if handoff.pending:
+                    tick = "SURVIVAL-HINWEIS: " + handoff.pending + "\n\n" + tick
                 dispatch(tick, routine=True)
+                handoff.note_sent(time.monotonic())
 
             time.sleep(2.0)
 

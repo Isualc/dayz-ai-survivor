@@ -58,6 +58,7 @@ if ($srcBuild -ne $repoBuild) {
         $dst = Join-Path $repoBuild "@$m\addons"
         New-Item -ItemType Directory -Force $dst | Out-Null
         Copy-Item (Join-Path $srcBuild "@$m\addons\$m.pbo") $dst -Force
+        Copy-Item (Join-Path $srcBuild "@$m\addons\$m.pbo.*.bisign") $dst -Force
         $keys = Join-Path $srcBuild "@$m\keys"
         if (Test-Path $keys) {
             $kd = Join-Path $repoBuild "@$m\keys"
@@ -70,7 +71,7 @@ if ($srcBuild -ne $repoBuild) {
 
 # --- 3) Stage a clean tree (exclude dev-only / heavy dirs) ----------------
 # Top-level folders we never ship. build\ is KEPT (carries the PBOs).
-$excludeDirs = @(".git", ".github", "dist", "models", "reference", "llama-bin", "Logs", "__pycache__")
+$excludeDirs = @(".git", ".github", "dist", "models", "reference", "llama-bin", "Logs", ".pytest_cache", "__pycache__")
 # Per-agent runtime noise we do not need in a fresh install.
 $excludeGlobs = @("journal", "_memory_backup", "_memory_backup_pre_restructure")
 
@@ -79,7 +80,7 @@ if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force $stage | Out-Null
 Write-Host "Staging: $stage" -ForegroundColor DarkGray
 
-robocopy $RepoDir $stage /MIR /XD $excludeDirs $excludeGlobs /XF "*.log" "*.pyc" /NFL /NDL /NJH /NJS /NP | Out-Null
+robocopy $RepoDir $stage /MIR /XD $excludeDirs $excludeGlobs /XF "*.log" "*.pyc" ".env" "*.biprivatekey" /NFL /NDL /NJH /NJS /NP | Out-Null
 # robocopy exit codes 0-7 are success; 8+ are real errors.
 if ($LASTEXITCODE -ge 8) { Write-Error "robocopy reported an error (code $LASTEXITCODE)."; exit 1 }
 

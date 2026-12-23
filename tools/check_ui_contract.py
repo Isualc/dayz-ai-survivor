@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import json
 from dataclasses import dataclass, field
 import math
 from pathlib import Path
@@ -29,14 +30,14 @@ ANTIGRAVITY_BASELINE = REPO / "_BACKUP_20260908_antigravity/mod/IsuVoice/scripts
 SOURCE = ARENA.read_text(encoding="utf-8-sig")
 RESOLUTIONS = ((1280, 720), (1366, 768), (1920, 1080), (2560, 1440))
 ENGINE_SCALES = (1.0, 4.0 / 3.0, 1.5)
-# Confirmed by the installed `agy models` catalog on 2026-09-08.
-ANTIGRAVITY_MODELS = (
-    "default", "gemini-3.8-flash-high", "gemini-3.8-flash-medium", "gemini-3.8-flash-low",
-    "gemini-3.7-flash-high", "gemini-3.7-flash-medium", "gemini-3.7-flash-low",
-    "gemini-3.6-flash-high", "gemini-3.6-flash-medium", "gemini-3.6-flash-low",
-    "gemini-3.1-pro-high", "gemini-3.1-pro-low", "claude-sonnet-4-6",
-    "claude-opus-4-6-thinking", "gpt-oss-120b-medium",
-)
+# Text planners returned by local "agy models" on 2026-12-23.
+ANTIGRAVITY_MODELS = ("default", *(
+    f"{family}-{effort}"
+    for family in ("gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon",
+                   "claude-sonnet-5-5", "claude-opus-5-5", "gemini-helium")
+    for effort in (("low", "medium", "high", "xhigh") if family in ("gemini-4-hydrogen", "gemini-4-neon", "gemini-helium")
+                   else ("low", "medium", "high"))
+))
 CAPTION_FIELDS = {
     "RowLblActive": "BtnAgent", "RowLblName": "NameBg",
     "RowLblProvider": "ProviderHead", "RowLblModel": "ModelHead",
@@ -46,9 +47,7 @@ CAPTION_FIELDS = {
 }
 WIRE_ARRAYS = (
     "s_AgentIds", "s_DefaultNames", "s_Names", "s_Providers",
-    "s_AnthropicModels", "s_OpenAIModels", "s_GoogleModels", "s_XaiModels",
-    "s_LocalModels", "s_CodexModels", "s_GeminiCliModels", "s_MistralModels",
-    "s_MoonshotModels", "s_PersonaKeys", "s_LoadoutFiles", "s_VoiceNames",
+    "s_LocalModels", "s_GeminiCliModels", "s_PersonaKeys", "s_LoadoutFiles", "s_VoiceNames",
     "s_LangCodes", "s_MissionIds", "s_IdleValues", "s_TurnValues", "s_SafeKeyCodes",
 )
 
@@ -531,8 +530,8 @@ class UiContract(unittest.TestCase):
             with self.subTest(array=name):
                 current, previous = array_values(SOURCE, name), array_values(baseline, name)
                 if name == "s_Providers":
-                    # The new backend is appended at index 9, never inserted.
-                    self.assertEqual(current, previous + ['"Antigravity CLI"'])
+                    # Provider indices are stable. Individual models travel by ID.
+                    self.assertEqual(current, previous + ['"Antigravity CLI"', '"DeepSeek API"'])
                 elif name == "s_GeminiCliModels":
                     # 2026-09-08: requested model choices append to CLI default.
                     # Existing selection indices must keep their old meaning.
@@ -546,6 +545,51 @@ class UiContract(unittest.TestCase):
         self.assertEqual(token(function(SOURCE, "BuildCommand")), token(function(baseline, "BuildCommand")),
                          "Wire command changed: review compatibility with the supervisor")
 
+    def test_model_catalog_is_routable_and_defaults_are_current(self):
+        # The menu keeps model indices only during one game session. Updated
+        # choices replace retired models. Check actual IDs against their routes.
+        router = (REPO / "tools/start_router.ps1").read_text(encoding="utf-8-sig")
+        template = router.split('$cfg = @"', 1)[1].split('"@', 1)[0].replace('$Port', '3456')
+        cfg = json.loads(template)
+        routes = {p["name"]: p["models"] for p in cfg["Providers"]}
+        for menu, prefix, key in (("Google", "google", "gemini"), ("OpenAI", "openai", "openai"),
+                                  ("Xai", "xai", "xai")):
+            self.assertEqual(array_values(SOURCE, "s_" + menu + "Models"),
+                             [f'"{prefix}/{model}"' for model in routes[key]])
+        for model in ("openai/gpt-6-luna", "openai/gpt-6.1-terra"):
+            self.assertIn(f'"{model}"', array_values(SOURCE, "s_OpenAIModels"))
+        self.assertIn('"google/gemini-4-carbon"', array_values(SOURCE, "s_GoogleModels"))
+        self.assertIn('"xai/grok-4.7"', array_values(SOURCE, "s_XaiModels"))
+        for key, first in (("Codex", "codex/default"), ("Moonshot", "moonshot/kimi-k3.1-pro"),
+                           ("Mistral", "mistral/mistral-small-latest"), ("DeepSeek", "deepseek/deepseek-flash")):
+            self.assertEqual(array_values(SOURCE, f"s_{key}Models")[0], f'"{first}"')
+        self.assertEqual(array_values(SOURCE, "s_AnthropicModels")[:3], ['"sonnet"', '"haiku"', '"opus"'])
+        self.assertIn('"claude-fable-5-2"', array_values(SOURCE, "s_AnthropicModels"))
+        self.assertIn('"mistral/mistral-large"', array_values(SOURCE, "s_MistralModels"))
+        self.assertIn('"codex/gpt-6.3-astra"', array_values(SOURCE, "s_CodexModels"))
+        for key in ("Anthropic", "OpenAI", "Google", "Xai", "Codex", "Mistral", "Moonshot", "DeepSeek"):
+            ids = array_values(SOURCE, f"s_{key}Models")
+            self.assertEqual(len(ids), len(set(ids)))
+            self.assertEqual(len(ids), len(array_values(SOURCE, f"s_{key}Labels")))
+            self.assertTrue(all(":" not in v and "|" not in v for v in ids))
+
+    def test_deepseek_selection_and_dynamic_summary(self):
+        self.assertEqual(array_values(SOURCE, "s_Providers")[10], '"DeepSeek API"')
+        self.assertEqual(array_values(SOURCE, "s_DeepSeekModels"),
+                         ['"deepseek/deepseek-flash"', '"deepseek/deepseek-v4-pro"'])
+        for suffix in ("Ids", "Labels"):
+            tag = "Models" if suffix == "Ids" else suffix
+            self.assertIn(f"if (p == 10) return s_DeepSeek{tag};", function(SOURCE, "ProviderModel" + suffix))
+        self.assertIn('id.IndexOf("deepseek/") == 0', function(SOURCE, "ModelKeyName"))
+        self.assertIn("!s_Enabled[slot]", function(SOURCE, "UpdateRosterSummary"))
+        self.assertIn("s_ProviderIdx[slot] == sel", function(SOURCE, "ApplyIfItem"))
+        self.assertIn("IsuNametagStore.IsStale", function(SOURCE, "FindTagByName"))
+        self.assertIn("ModelKeyName(selectedId)", function(SOURCE, "UpdateRosterSummary"))
+        self.assertIn("s_VisibleSlots.Count() == 1", function(SOURCE, "UpdateSoloGuide"))
+        self.assertIn("button != MouseState.LEFT", function(SOURCE, "OnClick"))
+        self.assertIsNotNone(self.menu.find("ActiveSummary"))
+        self.assertIsNotNone(self.popup.find("DdSelection"))
+
     def test_antigravity_model_catalog_and_provider_selection(self):
         ids = array_values(SOURCE, "s_AntigravityModels")
         labels = array_values(SOURCE, "s_AntigravityLabels")
@@ -558,7 +602,6 @@ class UiContract(unittest.TestCase):
             self.assertRegex(function(SOURCE, method), r"if\s*\(p == 9\)\s*return " + array + ";")
         self.assertIn('CheckPair("AntigravityModels/Labels", s_AntigravityModels.Count(), s_AntigravityLabels.Count())',
                       function(SOURCE, "Init"))
-        self.assertIn("Thinking", labels[12], "Sonnet's Thinking mode must be visible")
         # This change must preserve the expanded Gemini catalog added earlier today.
         if not ANTIGRAVITY_BASELINE.exists():
             self.skipTest(f"Antigravity baseline missing (private backup dir): {ANTIGRAVITY_BASELINE}")
@@ -568,7 +611,7 @@ class UiContract(unittest.TestCase):
         self.assertIn("ProviderModelIds(s_ProviderIdx[idx])", function(SOURCE, "BuildCommand"))
         self.assertIn("pmids.Get(ClampIdx(s_ModelIdx[idx], pmids.Count()))", function(SOURCE, "BuildCommand"))
 
-    def test_antigravity_dropdown_all_fifteen_choices_fit_and_keep_indices(self):
+    def test_antigravity_dropdown_all_choices_fit_and_keep_indices(self):
         body = function(SOURCE, "BuildItemsInto")
         rows_body = function(SOURCE, "RowCount")
         row_expr = re.search(r"int rows = ([^;]+);", rows_body)[1]
@@ -576,8 +619,11 @@ class UiContract(unittest.TestCase):
                         if args[1] == '"ModelHead"')
         columns = int(arithmetic(model_dd[4], {}))
         count = len(array_values(SOURCE, "s_AntigravityModels"))
+        limit = int(re.search(r"if \(count > (\d+)\)\s*m_Cols = 2;", body)[1])
+        columns = 2 if count > limit else columns
         rows = int(arithmetic(row_expr, {"count": count, "m_Cols": columns}))
-        self.assertEqual(count, 15)
+        self.assertEqual(count, len(ANTIGRAVITY_MODELS))
+        self.assertEqual(columns, 2)
         self.assertGreater(rows, 0)
         row_h = float(re.search(r"ITEM_ROW_H = ([\d.]+);", SOURCE)[1])
         minimum_width = float(re.search(r"colW = ([\d.]+) \* uiScale;", body)[1])
