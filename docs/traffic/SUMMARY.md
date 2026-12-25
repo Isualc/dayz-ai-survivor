@@ -8,13 +8,13 @@ Zeitraum: **2026-08-02 bis 2026-12-22** (112 erfasste Tage)
 | Eindeutige Besucher (Summe pro Tag) | 369 |
 | Clones | 1874 |
 | Eindeutige Cloner (Summe pro Tag) | 1387 |
-| Release-Downloads | 79 |
+| Release-Downloads | 82 |
 
 ## Release-Downloads im Detail
 
 | Release | Datei | Downloads |
 |---|---|---:|
-| v1.5.1 | dayz-ai-survivor-Setup.zip | 1 |
+| v1.5.1 | dayz-ai-survivor-Setup.zip | 4 |
 | v1.5.0 | dayz-ai-survivor-Setup.zip | 2 |
 | v1.5.0 | ISU-Survivor-v1.5.0.mp4 | 1 |
 | v1.4.0 | dayz-ai-survivor-Setup.zip | 39 |
